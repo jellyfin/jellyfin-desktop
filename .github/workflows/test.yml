@@ -34,7 +34,7 @@ jobs:
     - name: Collect coverage
       run: |
         lcov --capture --directory build --output-file coverage.info \
-          --ignore-errors mismatch
+          --ignore-errors mismatch,inconsistent
         lcov --remove coverage.info \
           '/usr/*' '*/external/*' '*/tests/*' '*/build/*' \
           --output-file coverage.info \

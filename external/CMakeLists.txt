@@ -7,5 +7,11 @@ if(APPLE)
 endif(APPLE)
 
 if(USE_STATIC_MPVQT)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries" FORCE)
   add_subdirectory(mpvqt)
+
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(MpvQt PRIVATE -Wno-error=undef)
+  endif()
+
 endif()
