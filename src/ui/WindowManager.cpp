@@ -19,6 +19,10 @@
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 
+#ifdef Q_OS_WIN
+#include <QtGui/private/qplatformwindow_p.h>
+#endif
+
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 WindowManager& WindowManager::Get()
@@ -64,6 +68,17 @@ void WindowManager::initializeWindow(QQuickWindow* window)
     qCritical() << "WindowManager: Failed to get main window";
     return;
   }
+
+#ifdef Q_OS_WIN
+  // Windows 11 with Advanced Color (HDR or Auto Color Management): a
+  // borderless OpenGL window that exactly matches the monitor rectangle can
+  // make DWM and the Intel GL driver reconfigure the display in a loop,
+  // flashing the screen every 1-2 seconds. Qt's documented workaround keeps
+  // a 1px border in fullscreen so the window no longer matches the monitor
+  // rect exactly. See issue #1370.
+  if (auto *nativeWindow = window->nativeInterface<QNativeInterface::Private::QWindowsWindow>())
+    nativeWindow->setHasBorderInFullScreen(true);
+#endif
 
   // Initialize components that need window reference
   PlayerComponent::Get().setWindow(m_window);
