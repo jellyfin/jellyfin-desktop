@@ -17,7 +17,7 @@ jobs:
     - name: Install build dependencies from debian/control
       run: |
         sudo apt-get update
-        sudo apt-get install --yes devscripts equivs ninja-build lcov
+        sudo apt-get install --yes devscripts equivs ninja-build lcov extra-cmake-modules
         sudo mk-build-deps -i -r -t "apt-get --yes" debian/control
 
     - name: Configure
