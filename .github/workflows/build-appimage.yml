@@ -29,3 +29,4 @@ jobs:
       with:
         name: linux-appimage-x86_64
         path: ${{ github.workspace }}/output/JellyfinDesktop-*.AppImage
+        archive: false
