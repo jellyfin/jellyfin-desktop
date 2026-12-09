@@ -563,14 +563,17 @@ int main(int argc, char *argv[])
           if (event->type() == QEvent::Show) {
             Qt::WindowFlags flags = win->flags();
 
-            // Only fix legacy QT (< 6.11.1) WebEngineView dropdowns (Tool + FramelessWindowHint + WindowStaysOnTopHint)
-            // Don't touch other windows (e.g., MPV-related)
+            // WebEngine <select> popups: frameless, always-on-top, WindowDoesNotAcceptFocus,
+            // type Qt::Tool (legacy) / Qt::Popup (<= 6.10) / Qt::ToolTip (>= 6.11)
             const auto windowType = flags & Qt::WindowType_Mask;
-            bool isLegacyWebEnginePopup = windowType == Qt::Tool &&
-                                          (flags & Qt::FramelessWindowHint) &&
-                                          (flags & Qt::WindowStaysOnTopHint);
+            bool isWebEnginePopup = (windowType == Qt::Tool ||
+                                     windowType == Qt::Popup ||
+                                     windowType == Qt::ToolTip) &&
+                                    (flags & Qt::FramelessWindowHint) &&
+                                    (flags & Qt::WindowStaysOnTopHint) &&
+                                    (flags & Qt::WindowDoesNotAcceptFocus);
 
-            if (!isLegacyWebEnginePopup) {
+            if (!isWebEnginePopup) {
               return QObject::eventFilter(obj, event);
             }
 
@@ -582,9 +585,9 @@ int main(int argc, char *argv[])
               win->setModality(Qt::NonModal);
             }
 
-            // WebEngineView creates popups with Qt::Tool | WindowDoesNotAcceptFocus
-            // which prevents interaction. Change to Qt::Popup to accept focus.
-            flags &= ~Qt::Tool;
+            // Make it a focusable Qt::Popup (xdg_popup on Wayland). Clear the whole
+            // type mask: "&= ~Qt::Tool" would leave Qt::ToolTip unchanged.
+            flags &= ~Qt::WindowType_Mask;
             flags |= Qt::Popup;
             flags &= ~Qt::WindowDoesNotAcceptFocus;
             win->setFlags(flags);
