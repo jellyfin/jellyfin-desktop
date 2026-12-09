@@ -564,7 +564,7 @@ int main(int argc, char *argv[])
             Qt::WindowFlags flags = win->flags();
 
             // WebEngine <select> popups: frameless, always-on-top, WindowDoesNotAcceptFocus,
-            // type Qt::Tool (legacy) / Qt::Popup (<= 6.10) / Qt::ToolTip (>= 6.11)
+            // type varies by QT version, match all known variants
             const auto windowType = flags & Qt::WindowType_Mask;
             bool isWebEnginePopup = (windowType == Qt::Tool ||
                                      windowType == Qt::Popup ||
