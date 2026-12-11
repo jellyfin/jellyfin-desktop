@@ -1,3 +1,39 @@
+window.jmpGetServerCandidates = (input) => {
+    let server = input.trim();
+    if (!/^https?:\/\//i.test(server)) {
+        server = 'http://' + server;
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(server);
+    } catch (e) {
+        return [server];
+    }
+
+    const hasExplicitPort = /^https?:\/\/[^/]+:\d+(?:[/?#]|$)/i.test(server);
+    if (parsed.port || hasExplicitPort) {
+        return [parsed.toString()];
+    }
+
+    const withPort = (protocol, port) => {
+        const candidate = new URL(parsed.toString());
+        candidate.protocol = protocol;
+        candidate.port = port;
+        return candidate.toString();
+    };
+
+    const candidates = [parsed.toString()];
+    if (parsed.protocol === 'http:') {
+        candidates.push(withPort('http:', '8096'));
+        candidates.push(withPort('https:', '8920'));
+    } else {
+        candidates.push(withPort('https:', '8920'));
+        candidates.push(withPort('http:', '8096'));
+    }
+    return candidates;
+};
+
 window.jmpCheckServerConnectivity = (() => {
     let activeController = null;
 
