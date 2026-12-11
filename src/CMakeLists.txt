@@ -219,6 +219,10 @@ target_link_libraries(jmp_core
   ${MPVQT_TARGET}
 )
 
+if(WIN32)
+  target_link_libraries(jmp_core Qt6::GuiPrivate)
+endif()
+
 if(LINUX_DBUS)
   target_link_libraries(jmp_core Qt6::DBus)
 endif()
