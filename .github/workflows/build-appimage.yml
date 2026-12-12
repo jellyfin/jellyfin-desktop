@@ -27,6 +27,5 @@ jobs:
     - name: Archive production artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: linux-appimage-x86_64
-        path: ${{ github.workspace }}/output/JellyfinDesktop-*.AppImage
+        path: ${{ github.workspace }}/output/jellyfin-desktop-*.AppImage
         archive: false

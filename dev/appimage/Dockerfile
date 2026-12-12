@@ -148,6 +148,6 @@ RUN chmod +x /AppDir/AppRun
 # Build the AppImage
 RUN mkdir -p /output && \
     ARCH=x86_64 /opt/tools/appimagetool/AppRun --no-appstream \
-    /AppDir /output/JellyfinDesktop-x86_64.AppImage
+    /AppDir /output/jellyfin-desktop-x86_64.AppImage
 
-CMD ["cp", "/output/JellyfinDesktop-x86_64.AppImage", "/host-output/"]
+CMD ["cp", "/output/jellyfin-desktop-x86_64.AppImage", "/host-output/"]
