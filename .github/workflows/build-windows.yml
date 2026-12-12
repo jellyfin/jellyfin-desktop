@@ -116,3 +116,4 @@ jobs:
       with:
         name: ${{ matrix.artifact }}-portable
         path: ${{ github.workspace }}/build/JellyfinDesktop-*.zip
+        archive: false
