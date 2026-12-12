@@ -64,3 +64,4 @@ jobs:
       with:
         name: ${{ matrix.artifact }}
         path: ${{ github.workspace }}/JellyfinDesktop-*.dmg
+        archive: false
