@@ -20,7 +20,7 @@
 #include <QOpenGLFunctions>
 
 #ifdef Q_OS_WIN
-#include <QtGui/private/qplatformwindow_p.h>
+#include <QtGui/qpa/qplatformwindow_p.h>
 #endif
 
 
