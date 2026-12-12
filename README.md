@@ -11,15 +11,14 @@ Jellyfin desktop client built with Qt WebEngine and [libmpv](https://github.com/
 Built from the latest commit on `master`.
 
 #### macOS
-- [Apple Silicon](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-macos/master/macos-arm64.zip)
-- [Intel](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-macos/master/macos-x86_64.zip)
+- [Apple Silicon](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-macos/master/jellyfin-desktop-arm64.dmg)
 
 #### Windows
-- [x64 Installer](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-windows/master/windows-x64-installer.zip)
-- [x64 Portable](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-windows/master/windows-x64-portable.zip)
+- [x64 Installer](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-windows/master/jellyfin-desktop-windows-x64-installer.zip)
+- [x64 Portable](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-windows/master/jellyfin-desktop-windows-x64-portable.zip)
 
 #### Linux
-- [AppImage (x86_64)](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-appimage/master/linux-appimage-x86_64.zip)
+- [AppImage (x86_64)](https://nightly.link/jellyfin/jellyfin-desktop/workflows/build-appimage/master/jellyfin-desktop-x86_64.AppImage)
 
 ## Building
 See [dev/](dev/) for platform-specific build instructions.

@@ -19,4 +19,4 @@ docker run --rm \
     jellyfin-desktop-appimage
 
 echo ""
-echo "AppImage: $OUTPUT_DIR/JellyfinDesktop-x86_64.AppImage"
+echo "AppImage: $OUTPUT_DIR/jellyfin-desktop-x86_64.AppImage"
