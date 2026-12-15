@@ -77,7 +77,9 @@ function getDeviceProfile() {
         });
     }
 
-    if (jmpInfo.settings.video.force_transcode_hdr) {
+    // The eglfs video plane shows hardware-decoded frames as is, with no tone mapping.
+    const onVideoPlane = jmpInfo.sdrOnly && jmpInfo.settings.video.hardwareDecoding === 'enabled';
+    if (jmpInfo.settings.video.force_transcode_hdr || onVideoPlane) {
         CodecProfiles.push({
             'Type': 'Video',
             'Conditions': [

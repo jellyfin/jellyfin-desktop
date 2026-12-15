@@ -26,6 +26,7 @@
 
 #include "input/InputComponent.h"
 #include "SystemComponent.h"
+#include "display/EglfsVideoPlane.h"
 #include "Version.h"
 #include "settings/SettingsComponent.h"
 #include "settings/SettingsSection.h"
@@ -635,6 +636,7 @@ QString SystemComponent::getNativeShellScript()
     }
   }
   clientData.insert("mode", QJsonValue::fromVariant(defaultMode));
+  clientData.insert("sdrOnly", EglfsVideoPlane::enabled());
 
   QVariantList settingsDescriptionsList = SettingsComponent::Get().settingDescriptions();
   QVariantMap settingsDescriptions = QVariantMap();

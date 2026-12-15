@@ -20,6 +20,7 @@
 #include "player/PlayerComponent.h"
 #include "player/OpenGLDetect.h"
 #include "display/DisplayComponent.h"
+#include "display/EglfsVideoPlane.h"
 #include "Version.h"
 #include "settings/SettingsComponent.h"
 #include "settings/SettingsSection.h"
@@ -422,6 +423,11 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    if (SettingsComponent::readPreinitValue(SETTINGS_SECTION_VIDEO, "eglfs_video_plane").toBool())
+      EglfsVideoPlane::configure();
+    if (EglfsVideoPlane::enabled())
+      QQuickWindow::setDefaultAlphaBuffer(true);
+
     QStringList chromiumFlags;
 #ifdef Q_OS_LINUX
     // Disable QtWebEngine's automatic MPRIS registration - we handle it ourselves
@@ -528,6 +534,7 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine *engine = Globals::Engine();
 
     Globals::SetContextProperty("components", &ComponentManager::Get().getQmlPropertyMap());
+    Globals::SetContextProperty("videoPlaneActive", EglfsVideoPlane::enabled());
 
     // the only way to detect if QML parsing fails is to hook to this signal and then see
     // if we get a valid object passed to it. Any error messages will be reported on stderr

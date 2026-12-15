@@ -1,5 +1,6 @@
 #include "MpvVideoItem.h"
 #include "PlayerComponent.h"
+#include "display/EglfsVideoPlane.h"
 #include <MpvController>
 #include <QDebug>
 
@@ -15,6 +16,12 @@ MpvVideoItem::MpvVideoItem(QQuickItem *parent)
     qDebug() << "MpvVideoItem constructed";
     // Critical: Set vo=libmpv for Qt integration
     Q_EMIT setProperty("vo", "libmpv");
+
+    // mpv picks its hwdec interop when MpvQt creates the render context, so this must be set before then.
+    if (EglfsVideoPlane::enabled()) {
+        Q_EMIT setProperty("gpu-hwdec-interop", "drmprime-overlay");
+        Q_EMIT setProperty("drm-drmprime-video-plane", "primary");
+    }
 
 #ifdef Q_OS_WIN32
     // Force desktop OpenGL and disable advanced features for compatibility with older GPUs
