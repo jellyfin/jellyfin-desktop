@@ -29,9 +29,79 @@ use tauri::webview::{Color, WebviewWindowBuilder};
 use tauri::{Manager, RunEvent, WebviewUrl, WindowEvent};
 use tracing::{error, info};
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::LibraryLoader::{
+    LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST};
 
 const SETTINGS_DESCRIPTION: &str = include_str!("../settings_description.json");
 const APP_ORIGIN: &str = "http://tauri.localhost";
+const LIBMPV: &str = "libmpv-2.dll";
+
+fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Blocks the calling thread until the user closes the message. Topmost because
+/// the main window may be shown after it.
+fn show_error(text: &str) {
+    let (text, title) = (wide(text), wide("Jellyfin Desktop"));
+    let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), style) };
+}
+
+fn libmpv_path() -> Result<std::path::PathBuf> {
+    let exe = std::env::current_exe().context("locate the executable")?;
+    Ok(exe.with_file_name(LIBMPV))
+}
+
+/// Loads libmpv from the executable's directory, and from nowhere else.
+///
+/// The import is delay-loaded (see build.rs), so this must succeed before the
+/// first mpv call: the delay-load helper then finds the module by name instead
+/// of searching for it (which would include the current directory and PATH).
+fn load_libmpv() -> Result<()> {
+    let path = libmpv_path()?;
+    let name = wide(&path);
+    let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    if unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), flags) }.is_null() {
+        let e = std::io::Error::last_os_error();
+        return Err(anyhow!("could not load {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+/// Creates the player on its own thread and publishes it in `PlayerState`, so
+/// that showing the first page does not wait for mpv.
+///
+/// The main thread must never wait for this: mpv's window is a child of
+/// `video`, which the main thread owns, and creating it can need that thread to
+/// process messages. If it fails the app stays usable for browsing.
+fn start_player(app: tauri::AppHandle, settings: Arc<Mutex<settings::Settings>>, video: HWND, parent: HWND) -> Result<()> {
+    let (video, parent) = (video as isize, parent as isize);
+    std::thread::Builder::new()
+        .name("player-init".into())
+        .spawn(move || {
+            let t0 = std::time::Instant::now();
+            let result = load_libmpv().and_then(|_| {
+                info!("libmpv loaded in {:?}", t0.elapsed());
+                player::Player::new(app.clone(), settings, video as HWND, parent as HWND)
+            });
+            match result {
+                Ok(player) => {
+                    *app.state::<player::commands::PlayerState>().write() = Some(player);
+                    info!("mpv initialized (video host {video:#x}) in {:?}", t0.elapsed());
+                }
+                Err(e) => {
+                    error!("player initialization failed: {e:#}");
+                    show_error(&format!("Playback is not available.\n\n{e:#}"));
+                }
+            }
+        })
+        .context("start the player thread")?;
+    Ok(())
+}
 
 fn hwnd_of(window: &tauri::WebviewWindow) -> Result<HWND> {
     let handle = window.window_handle().context("window handle")?;
@@ -109,15 +179,13 @@ fn setup(app: &mut tauri::App, boot: &Boot) -> Result<()> {
     let handle = app.handle().clone();
     window::restore_geometry(&window, &app.state::<window::WindowState>());
     window::install_handlers(&handle, &window);
+    // Before the video host exists, so that mpv starts at the final size.
+    window::apply_settings(&handle);
 
     // Video host child + mpv.
     let parent = hwnd_of(&window)?;
     video_host::apply_dark_title_bar(parent);
     let video = video_host::create(parent)?;
-    let player = player::Player::new(handle.clone(), boot.settings.clone(), video, parent)?;
-    *app.state::<player::commands::PlayerState>().write() = Some(player);
-    info!("mpv initialized (video host {:?}) at {:?}", video, t0.elapsed());
-
     let child = video as isize;
     let parent_i = parent as isize;
     window.on_window_event(move |event| {
@@ -126,7 +194,8 @@ fn setup(app: &mut tauri::App, boot: &Boot) -> Result<()> {
         }
     });
 
-    window::apply_settings(&handle);
+    start_player(handle.clone(), boot.settings.clone(), video, parent)?;
+
     info!("setup done at {:?}; waiting for first page load to show", t0.elapsed());
     // Safety net: never leave the user without a window if the page never loads.
     let fallback = window.clone();
@@ -157,6 +226,19 @@ pub fn run() {
             std::process::exit(1);
         }
     }
+
+    match libmpv_path() {
+        Ok(path) if !path.exists() => {
+            show_error(&format!("{} is missing. Reinstalling Jellyfin Desktop may fix this.", path.display()));
+            std::process::exit(1);
+        }
+        _ => {}
+    }
+
+    // The generated context parses every remote URL pattern of the capability
+    // files once per allowed command, which is slow; let it overlap with the
+    // work below that does not need it.
+    let context = std::thread::spawn(|| -> tauri::Context<tauri::Wry> { tauri::generate_context!() });
 
     let (profile, profile_how) = match profiles::resolve_active_profile(profiles::paths(), cli.profile.as_deref()) {
         Ok(p) => p,
@@ -208,6 +290,11 @@ pub fn run() {
         settings.set_value_no_save(settings::SECTION_MAIN, "ignoreSSLErrors", json!(true));
     }
 
+    // The connect page checks the saved server before opening it; have the
+    // answer ready by the time it asks.
+    let early = connectivity::auto_connect_url(&settings.user_web_client())
+        .map(|url| connectivity::EarlyProbe::start(url, settings.bool(settings::SECTION_MAIN, "ignoreSSLErrors")));
+
     let settings = Arc::new(Mutex::new(settings));
     let boot = Boot { cli, profile: profile.clone(), settings: settings.clone() };
     let t_ua = std::time::Instant::now();
@@ -226,7 +313,11 @@ pub fn run() {
             connectivity_generation: AtomicU64::new(0),
             user_agent: user_agent.clone(),
         })
-        .manage(Arc::new(system::ConnectivityCtx { settings: settings.clone(), generation: AtomicU64::new(0) }))
+        .manage(Arc::new(system::ConnectivityCtx {
+            settings: settings.clone(),
+            generation: AtomicU64::new(0),
+            early: Mutex::new(early),
+        }))
         .manage(window::WindowState::new(settings.clone()))
         .manage::<media_keys::MediaKeysState>(parking_lot::Mutex::new(None))
         .invoke_handler(tauri::generate_handler![
@@ -309,7 +400,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context.join().expect("tauri context"))
         .expect("error while building tauri application");
 
     app.run(|app, event| {

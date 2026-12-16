@@ -97,6 +97,13 @@ fn main() {
         );
     }
     println!("cargo:rustc-link-search=native={}", mpv_dir.display());
+    // Map the 115 MB libmpv-2.dll when the player starts (see `load_libmpv` in
+    // lib.rs) instead of before main(). Only for the app itself: unit tests
+    // keep the plain import.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:libmpv-2.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
 
     tauri_build::try_build(
         tauri_build::Attributes::new()

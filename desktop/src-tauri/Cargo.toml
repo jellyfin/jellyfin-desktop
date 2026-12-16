@@ -49,6 +49,14 @@ opt-level = "s"
 panic = "abort"
 strip = true
 
+# Tauri compiles about 75 URL patterns (several regexes each) before the window
+# can be created; that is the only place where "s" showed up in the launch time.
+[profile.release.package.regex-automata]
+opt-level = 3
+
+[profile.release.package.regex-syntax]
+opt-level = 3
+
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "time"] }
