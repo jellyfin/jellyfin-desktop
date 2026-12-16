@@ -48,16 +48,16 @@ pub fn censor(msg: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-struct CensoringFile(Mutex<File>);
+struct Censoring<W>(Mutex<W>);
 
-struct CensoringWriter<'a>(&'a CensoringFile);
+struct CensoringWriter<'a, W>(&'a Censoring<W>);
 
-impl Write for CensoringWriter<'_> {
+impl<W: Write> Write for CensoringWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
         let censored = censor(&text);
-        let mut file = self.0 .0.lock().unwrap();
-        file.write_all(censored.as_bytes())?;
+        let mut out = self.0 .0.lock().unwrap();
+        out.write_all(censored.as_bytes())?;
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -65,8 +65,8 @@ impl Write for CensoringWriter<'_> {
     }
 }
 
-impl<'a> MakeWriter<'a> for CensoringFile {
-    type Writer = CensoringWriter<'a>;
+impl<'a, W: Write + 'a> MakeWriter<'a> for Censoring<W> {
+    type Writer = CensoringWriter<'a, W>;
     fn make_writer(&'a self) -> Self::Writer {
         CensoringWriter(self)
     }
@@ -100,11 +100,11 @@ pub fn init(log_dir: &Path, level: &str) -> PathBuf {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
 
-    let stderr_layer = tracing_subscriber::fmt::layer().with_writer(io::stderr).with_target(true);
+    let stderr_layer = tracing_subscriber::fmt::layer().with_writer(Censoring(Mutex::new(io::stderr()))).with_target(true);
     match file {
         Ok(f) => {
             let file_layer = tracing_subscriber::fmt::layer()
-                .with_writer(CensoringFile(Mutex::new(f)))
+                .with_writer(Censoring(Mutex::new(f)))
                 .with_ansi(false)
                 .with_target(true);
             tracing_subscriber::registry().with(filter).with(stderr_layer).with(file_layer).init();
