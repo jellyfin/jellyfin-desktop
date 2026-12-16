@@ -18,16 +18,18 @@
     const MAX_REQUESTS = 40;
     const RECORD_MS = { launch: 10000, visit: 3000 };
     const USABLE_MS = 15000;
+    const SHARED_MS = 2000; // for others asking the same, after the first use
     const CHANGE_QUIET_MS = 5000;
 
     const now = () => performance.now();
-    // Signed-in servers. What is remembered names the server instead of holding
-    // its token, so a token is only ever sent where the page itself sent it.
+    // Signed-in servers. What is remembered names the server and user instead of
+    // holding the token, so a token is only ever sent where the page itself sent
+    // it, and nothing is sent again for a user who has been switched away from.
     const signedIn = () => {
         try {
             return JSON.parse(localStorage.getItem('jellyfin_credentials'))
                 .Servers.filter((s) => s.Id && s.AccessToken)
-                .map((s) => ({ mark: `{token:${s.Id}}`, token: s.AccessToken }));
+                .map((s) => ({ mark: `{token:${s.Id}/${s.UserId}}`, token: s.AccessToken }));
         } catch { return []; }
     };
     const readStore = () => {
@@ -50,9 +52,10 @@
     function describeHeaders(request) {
         const servers = signedIn();
         const list = [];
+        if (servers.some(({ token }) => request.url.includes(token))) return null;
         for (let [name, value] of request.headers) {
             for (const { mark, token } of servers) value = value.split(token).join(mark);
-            if (/token|auth/i.test(name + value) && !value.includes('{token:')) return null;
+            if (/token|auth|key|secret/i.test(name + value) && !value.includes('{token:')) return null;
             list.push([name, value]);
         }
         return list.sort((a, b) => (a[0] < b[0] ? -1 : 1));
@@ -62,9 +65,11 @@
         const url = new URL(request.url);
         return request.method === 'GET'
             && url.origin === location.origin
-            && !/^\/web\/|\/Images\/|\/Section\/.*[?&]Page=/i.test(url.pathname + url.search)
+            && !/\/web\/|\/Images\/|\/Section\/.*[?&]Page=/i.test(url.pathname + url.search)
             && !/api_?key|token/i.test(url.search)
-            && !/no-store|reload/.test(request.cache);
+            // A time of day (Next Up has one) is different on every visit.
+            && !/\d-\d\dT\d\d(:|%3A)/i.test(url.search)
+            && request.cache === 'default';
     };
 
     function start(kind) {
@@ -94,18 +99,20 @@
     function save(record, leftEarly) {
         if (recording !== record) return;
         recording = null;
-        if (!record.list.length) return;
         const store = readStore();
-        if (leftEarly && store[record.kind]) return; // may be incomplete
+        if (leftEarly && (store[record.kind] || !record.list.length)) return; // may be incomplete
         if (JSON.stringify(store[record.kind]) === JSON.stringify(record.list)) return;
         store[record.kind] = record.list;
         try { localStorage.setItem(STORE, JSON.stringify(store)); } catch { /* full: no warm-up */ }
     }
 
-    function noteChange(method, url) {
-        if (/^(GET|HEAD|OPTIONS)$/i.test(method || 'GET')) return;
+    const isChange = (method, url) => !/^(GET|HEAD|OPTIONS)$/i.test(method || 'GET')
         // Sent on every launch, changes nothing that is shown.
-        if (/\/Sessions\/Capabilities|\/ClientLog\//i.test(String(url))) return;
+        && !/\/Sessions\/Capabilities|\/ClientLog\//i.test(String(url));
+
+    // Called when a change is sent and again when it is done: what was asked for
+    // in between may or may not include it.
+    function noteChange() {
         lastChange = now();
         ready.clear();
     }
@@ -114,7 +121,7 @@
         if (!signal) return promise;
         return new Promise((resolve, reject) => {
             const abort = () => reject(signal.reason);
-            if (signal.aborted) return abort();
+            if (signal.aborted) abort();
             signal.addEventListener('abort', abort, { once: true });
             promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
         });
@@ -124,7 +131,12 @@
         let request;
         try {
             const method = init?.method || input?.method || 'GET';
-            noteChange(method, input?.url || input);
+            if (isChange(method, input?.url || input)) {
+                noteChange();
+                const sent = nativeFetch.apply(this, arguments);
+                sent.then(noteChange, noteChange);
+                return sent;
+            }
             if ((!ready.size && !recording && !hashes.size) || method.toUpperCase() !== 'GET') {
                 return nativeFetch.apply(this, arguments);
             }
@@ -137,7 +149,7 @@
         // Later pages of a visit have to name the PageHash the first one used.
         const hash = pageHash(request.url);
         const send = () => (hashes.has(hash)
-            ? nativeFetch.call(window, request.url.replace(hash, hashes.get(hash)), init)
+            ? nativeFetch.call(window, new Request(request.url.replace(hash, hashes.get(hash)), request))
             : nativeFetch.call(this, input, init));
 
         const headers = describeHeaders(request);
@@ -151,15 +163,27 @@
 
         const prepared = ready.get(key);
         if (!prepared || now() > prepared.until) return send();
-        if (hash && prepared.hash) hashes.set(hash, prepared.hash);
+        prepared.until = Math.min(prepared.until, now() + SHARED_MS);
+        if (hash && prepared.hash) {
+            hashes.set(hash, prepared.hash);
+            if (hashes.size > 5) hashes.delete(hashes.keys().next().value);
+        }
         return abortable(prepared.answer.then((r) => (r ? r.clone() : send())), init?.signal || input?.signal);
     };
 
     const open = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
-        noteChange(method, url);
+        if (isChange(method, url)) {
+            noteChange();
+            this.addEventListener('loadend', noteChange, { once: true });
+        }
         return open.apply(this, arguments);
     };
+
+    // Called from inside the page's navigation, which has to go on regardless.
+    function tryStart(kind) {
+        try { start(kind); } catch (e) { console.warn('[homeWarmup]', e); }
+    }
 
     // The router changes the address without an event for most navigation.
     let wasHome = onHome();
@@ -167,7 +191,7 @@
         const isHome = onHome();
         if (isHome !== wasHome) {
             wasHome = isHome;
-            start('visit');
+            tryStart('visit');
         }
     };
     for (const name of ['pushState', 'replaceState']) {
@@ -180,5 +204,5 @@
     }
     window.addEventListener('popstate', onNavigate);
     window.addEventListener('hashchange', onNavigate);
-    start('launch');
+    tryStart('launch');
 })();
