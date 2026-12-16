@@ -58,6 +58,10 @@ pub struct Player {
     /// override a newer selection.
     track_adds: Mutex<tracks::TrackAdds>,
     sent_config: Mutex<SentConfig>,
+    /// The scaler options before any setting was applied, and whether an
+    /// mpv.conf of the user's had a say in them.
+    default_scaling: Vec<(&'static str, String)>,
+    has_mpv_conf: bool,
     /// Top-level window handle (for display lookups).
     pub window_hwnd: std::sync::atomic::AtomicIsize,
 }
@@ -121,6 +125,11 @@ impl Player {
             let _ = mpv.set_property("tls-verify", "no");
         }
 
+        let default_scaling = logic::EFFICIENT_SCALING
+            .iter()
+            .filter_map(|(name, _)| Some((*name, mpv.get_property::<String>(name).ok()?)))
+            .collect();
+
         let player = Arc::new(Self {
             mpv: Arc::new(mpv),
             app,
@@ -132,6 +141,8 @@ impl Player {
             seek: Mutex::default(),
             track_adds: Mutex::default(),
             sent_config: Mutex::default(),
+            default_scaling,
+            has_mpv_conf: mpv_conf.is_some_and(|p| p.exists()),
             window_hwnd: std::sync::atomic::AtomicIsize::new(window as isize),
         });
 
@@ -491,6 +502,17 @@ impl Player {
 
         let deinterlace = s.bool(settings::SECTION_VIDEO, "deinterlace");
         batch.set("deinterlace", if deinterlace { "yes" } else { "no" });
+
+        let scaling = s.string(settings::SECTION_VIDEO, "scaling");
+        if logic::efficient_scaling(&scaling, crate::power::has_battery(), self.has_mpv_conf) {
+            for (name, value) in logic::EFFICIENT_SCALING {
+                batch.set(name, value);
+            }
+        } else {
+            for (name, value) in &self.default_scaling {
+                batch.set(name, value.as_str());
+            }
+        }
 
         let cache_mb = s.i64(settings::SECTION_VIDEO, "cache");
         let cache_on_disk = s.bool(settings::SECTION_VIDEO, "cache_on_disk");

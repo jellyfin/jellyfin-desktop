@@ -52,6 +52,23 @@ pub fn hwdec_options(setting: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// The scaler options of the "efficient" `video.scaling` mode. Measured against
+/// mpv's defaults at 1920x1080 output: 0.14 instead of 2.9 ms of GPU time per
+/// 4K frame and 0.14 instead of 0.60 ms per 1080p frame.
+pub const EFFICIENT_SCALING: [(&str, &str); 4] =
+    [("cscale", "bilinear"), ("dscale", "bilinear"), ("correct-downscaling", "no"), ("linear-downscaling", "no")];
+
+/// Whether the `video.scaling` setting means efficient scalers here. "auto"
+/// saves power on battery-powered computers, unless the user has an mpv.conf,
+/// which may choose scalers itself.
+pub fn efficient_scaling(setting: &str, has_battery: bool, has_mpv_conf: bool) -> bool {
+    match setting {
+        "efficient" => true,
+        "high" => false,
+        _ => has_battery && !has_mpv_conf,
+    }
+}
+
 /// Codecs to pass through for the audio device type; `enabled` answers whether
 /// `audio.passthrough.<codec>` is on. DTS-HD implies DTS, so plain DTS is dropped then.
 pub fn passthrough_codecs(device_type: &str, enabled: impl Fn(&str) -> bool) -> Vec<String> {

@@ -55,16 +55,20 @@ window.jmpCheckServerConnectivity = (() => {
                 }
             };
 
+            const subscribed = [];
             if (onAttemptFailed && window.api.system.serverConnectivityAttemptFailed) {
                 failHandler = (failedUrl, error) => {
                     if (failedUrl === url && !controller.signal.aborted) {
                         onAttemptFailed(error);
                     }
                 };
-                window.api.system.serverConnectivityAttemptFailed.connect(failHandler);
+                subscribed.push(window.api.system.serverConnectivityAttemptFailed.connect(failHandler));
             }
-            window.api.system.serverConnectivityResult.connect(handler);
-            window.api.system.checkServerConnectivity(url);
+            subscribed.push(window.api.system.serverConnectivityResult.connect(handler));
+            // The answer can be immediate, so only ask once someone listens.
+            Promise.all(subscribed).then(() => {
+                if (!controller.signal.aborted) window.api.system.checkServerConnectivity(url);
+            });
         });
     };
 

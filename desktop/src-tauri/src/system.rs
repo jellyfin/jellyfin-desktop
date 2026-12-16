@@ -13,9 +13,6 @@ use tracing::{info, warn};
 
 pub use crate::connectivity::{user_agent, CONNECTIVITY_RETRY_INTERVAL_MS, CONNECTIVITY_TIMEOUT_MS};
 
-/// Pauses between repeats of a successful connectivity result, see `report_success`.
-const RESULT_REPEAT_DELAYS_MS: [u64; 5] = [20, 60, 170, 500, 1500];
-
 pub struct SystemState {
     pub settings: Arc<Mutex<Settings>>,
     pub profile: Profile,
@@ -28,25 +25,6 @@ pub struct SystemState {
 impl SystemState {
     pub fn is_web_client_connected(&self) -> bool {
         !self.web_client_version.lock().is_empty()
-    }
-}
-
-/// Tells the page the server answered, and repeats it for a moment.
-///
-/// The page subscribes to the event and starts the check with two separate
-/// asynchronous calls, so a result that is available at once can be sent before
-/// the subscription exists, and would leave the page waiting forever. The page
-/// acts on the first result it sees and ignores the rest; a new check or a
-/// cancel stops the repeats.
-async fn report_success(app: &AppHandle, state: &ConnectivityCtx, generation: u64, url: String, resolved: String) {
-    let result = (url, true, resolved);
-    let _ = app.emit("system:serverConnectivityResult", &result);
-    for delay in RESULT_REPEAT_DELAYS_MS {
-        tokio::time::sleep(Duration::from_millis(delay)).await;
-        if state.generation.load(Ordering::SeqCst) != generation {
-            return;
-        }
-        let _ = app.emit("system:serverConnectivityResult", &result);
     }
 }
 
@@ -81,7 +59,7 @@ async fn connectivity_loop(app: AppHandle, state: Arc<ConnectivityCtx>, url: Str
         }
         match outcome {
             Ok(resolved) => {
-                report_success(&app, &state, generation, url, resolved).await;
+                let _ = app.emit("system:serverConnectivityResult", (url, true, resolved));
                 return;
             }
             Err(reason) => {

@@ -311,6 +311,17 @@
         "platforms_excluded": "oe_rpi"
       },
       {
+        "value": "scaling",
+        "display_name": "Video Scaling",
+        "help": "How video is resized to the window. Applies from the next video.\n\n- Auto: Efficient on computers with a battery, High quality otherwise. An mpv.conf of your own is left alone.\n- High quality: mpv's default scalers.\n- Efficient: simpler scalers that need far less graphics power, at a small loss of sharpness. Use it if playback stutters or drains the battery.",
+        "default": "auto",
+        "possible_values": [
+          [ "auto", "Auto" ],
+          [ "high", "High quality" ],
+          [ "efficient", "Efficient" ]
+        ]
+      },
+      {
         "value": "deinterlace",
         "display_name": "Deinterlace",
         "help": "Enables deinterlacing. The default is disabled.",

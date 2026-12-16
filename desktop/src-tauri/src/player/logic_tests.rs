@@ -173,3 +173,12 @@ fn audio_devices() {
     assert_eq!(effective_audio_device("wasapi/abc", &present), "wasapi/abc");
     assert_eq!(effective_audio_device("wasapi/zzz", &present), "auto");
 }
+
+#[test]
+fn efficient_scaling_is_automatic_only_on_battery_powered_computers() {
+    assert!(efficient_scaling("auto", true, false));
+    assert!(!efficient_scaling("auto", false, false));
+    assert!(!efficient_scaling("auto", true, true));
+    assert!(efficient_scaling("efficient", false, true));
+    assert!(!efficient_scaling("high", true, false));
+}
