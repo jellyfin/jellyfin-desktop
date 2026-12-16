@@ -1,10 +1,11 @@
 //! Downloads an item's primary image to a temp file so the Windows media
 //! controls can show it (SMTC wants a `file://` URL). Port of `AlbumArtProvider`.
 
+use crate::settings::{self, commands::SettingsState};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tracing::debug;
 
 fn cache_dir() -> PathBuf {
@@ -13,15 +14,16 @@ fn cache_dir() -> PathBuf {
     dir
 }
 
-/// One client for all artwork, so connections and TLS state are reused.
-/// Certificates are not checked here; do not use it for anything else.
-fn client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    CLIENT
+/// One client per certificate policy, so connections and TLS state are reused.
+/// The URLs carry the user's API key, so certificates are only ignored when the
+/// user asked for that with `main.ignoreSSLErrors`.
+fn client(ignore_ssl_errors: bool) -> Option<&'static reqwest::Client> {
+    static CLIENTS: [OnceLock<Option<reqwest::Client>>; 2] = [OnceLock::new(), OnceLock::new()];
+    CLIENTS[ignore_ssl_errors as usize]
         .get_or_init(|| {
             reqwest::Client::builder()
                 .user_agent(crate::system::user_agent())
-                .danger_accept_invalid_certs(true)
+                .danger_accept_invalid_certs(ignore_ssl_errors)
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
                 .ok()
@@ -39,7 +41,10 @@ pub fn request(app: AppHandle, item: Value, stream_url: String, base_url: String
     tauri::async_runtime::spawn(async move {
         let path = cache_dir().join(file_name);
         if !path.exists() {
-            let Some(client) = client() else { return };
+            let ignore_ssl_errors = app
+                .try_state::<SettingsState>()
+                .is_some_and(|s| s.lock().bool(settings::SECTION_MAIN, "ignoreSSLErrors"));
+            let Some(client) = client(ignore_ssl_errors) else { return };
             match client.get(&url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(bytes) = resp.bytes().await {

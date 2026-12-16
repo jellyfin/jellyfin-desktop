@@ -332,6 +332,9 @@ pub fn player_notify_queue_change(app: AppHandle, can_next: bool, can_previous: 
 }
 #[tauri::command]
 pub fn player_notify_playback_stop(app: AppHandle, is_navigating: bool) {
+    if !is_navigating {
+        crate::media_keys::on_playback_state(&app, "Stopped");
+    }
     let _ = app.emit("player:playbackStopped", (is_navigating,));
 }
 #[tauri::command]

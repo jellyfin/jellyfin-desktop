@@ -159,8 +159,9 @@ pub fn restore_geometry(window: &WebviewWindow, state: &WindowState) {
         // Saved values are physical pixels (Qt saved logical, but both start as
         // defaults on first run of this shell, so just treat them as physical).
         let size = PhysicalSize::new(width, height);
+        // Not recorded as the initial size: an unchanged initial size is stored
+        // as "use the default", which would drop the size the user chose.
         let _ = window.set_size(size);
-        *state.initial_size.lock() = Some(size);
 
         // Only restore the position if it intersects a monitor.
         let fits = monitors.iter().any(|m| {
