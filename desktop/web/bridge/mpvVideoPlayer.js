@@ -205,29 +205,41 @@
              * @param e {Event} The event received from the `<video>` element
              */
             this.onError = async (error) => {
-                this.removeMediaDialog();
                 console.error(`media error: ${error}`);
 
+                const playOptions = this._currentPlayOptions;
+                if (!playOptions) return; // stopped in the meantime
+
+                this.removeMediaDialog();
+                this.loading.hide();
+
                 const errorData = {
-                    type: 'mediadecodeerror'
+                    // jellyfin-web looks up its message as 'PlaybackError.' + type
+                    type: 'MEDIA_DECODE_ERROR'
                 };
 
-                try {
-                    await confirm({
-                        title: "Playback Failed",
-                        text: `Playback failed with error "${error}". Retry with transcode? (Note this may hang the player.)`,
-                        cancelText: "Cancel",
-                        confirmText: "Retry"
-                    });
-                } catch (ex) {
-                    // User declined retry
-                    errorData.streamInfo = {
-                        // Prevent jellyfin-web retrying with transcode
-                        // which crashes the player
-                        mediaSource: {
-                            SupportsTranscoding: false
-                        }
-                    };
+                if (playOptions.mediaSource.SupportsTranscoding) {
+                    try {
+                        // jellyfin-web's own dialog, not window.confirm
+                        await confirm({
+                            title: "Playback Failed",
+                            text: `Playback failed with error "${error}". Retry with transcode? (Note this may hang the player.)`,
+                            cancelText: "Cancel",
+                            confirmText: "Retry"
+                        });
+                    } catch (ex) {
+                        // User declined retry
+                        errorData.streamInfo = {
+                            // Prevent jellyfin-web retrying with transcode
+                            // which crashes the player
+                            mediaSource: {
+                                SupportsTranscoding: false
+                            }
+                        };
+                    }
+
+                    // The answer came after a stop or the start of something else
+                    if (this._currentPlayOptions !== playOptions) return;
                 }
 
                 this.events.trigger(this, 'error', [errorData]);

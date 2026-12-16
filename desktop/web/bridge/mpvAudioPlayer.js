@@ -191,11 +191,14 @@ class mpvAudioPlayer {
 
         function onError(error) {
             console.error(`media error: ${error}`);
+            if (!self._currentPlayOptions) return; // stopped in the meantime
+
             toast(`media error: ${error}`);
 
             self.events.trigger(self, 'error', [
                 {
-                    type: 'mediadecodeerror'
+                    // jellyfin-web looks up its message as 'PlaybackError.' + type
+                    type: 'MEDIA_DECODE_ERROR'
                 }
             ]);
         }
