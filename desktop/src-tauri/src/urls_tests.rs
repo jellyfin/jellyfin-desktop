@@ -49,6 +49,9 @@ fn artwork_falls_back_to_item_image_and_needs_everything() {
 }
 
 #[test]
-fn file_urls_use_forward_slashes() {
-    assert_eq!(file_url(std::path::Path::new("C:\\Temp\\a b.jpg")), "file:///C:/Temp/a b.jpg");
+fn file_urls_hold_a_path_windows_can_open() {
+    let url = file_url(std::path::Path::new("C:\\Temp/a b.jpg"));
+    assert_eq!(url, "file://C:\\Temp\\a b.jpg");
+    // what souvlaki does with it
+    assert_eq!(url.trim_start_matches("file://"), "C:\\Temp\\a b.jpg");
 }

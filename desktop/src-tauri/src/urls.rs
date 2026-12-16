@@ -70,9 +70,10 @@ pub fn artwork_image(item: &Value, stream_url: &str, base_url: &str) -> Option<(
     Some((url, format!("{image_item}-{tag}.jpg")))
 }
 
-/// `file:///C:/...` form of a local path, as SMTC wants it.
+/// A local path as the `cover_url` souvlaki takes: it cuts off `file://` and
+/// gives the rest to Windows as a path, which fails for `/C:/...`.
 pub fn file_url(path: &std::path::Path) -> String {
-    format!("file:///{}", path.to_string_lossy().replace('\\', "/"))
+    format!("file://{}", path.to_string_lossy().replace('/', "\\"))
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 //! Downloads an item's primary image to a temp file so the Windows media
-//! controls can show it (SMTC wants a `file://` URL). Port of `AlbumArtProvider`.
+//! controls can show it (souvlaki wants a `file://` URL). Port of `AlbumArtProvider`.
 
 use crate::settings::{self, commands::SettingsState};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tauri::{AppHandle, Manager};
 use tracing::debug;
