@@ -50,6 +50,16 @@ pub fn nominal_refresh_rate(reported: u32) -> f32 {
     }
 }
 
+/// Refresh rate for the frequency Windows reports for a display's current mode.
+/// 0 and 1 mean "the hardware's default", so the real rate is unknown (0).
+pub fn current_rate(reported: u32) -> f64 {
+    if reported <= 1 {
+        0.0
+    } else {
+        nominal_refresh_rate(reported) as f64
+    }
+}
+
 /// NUL-terminated UTF-16 to String.
 pub fn wide_to_string(w: &[u16]) -> String {
     let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());

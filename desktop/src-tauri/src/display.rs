@@ -5,15 +5,16 @@
 //! media frame rate before playback starts, and restored when playback ends.
 
 pub use crate::display_match::VideoMode;
-use crate::display_match::{find_best_match as best_match, nominal_refresh_rate, wide_to_string};
+use crate::display_match::{current_rate, find_best_match as best_match, nominal_refresh_rate, wide_to_string};
 use parking_lot::Mutex;
 use std::sync::OnceLock;
 use tracing::{info, warn};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplayDevicesW, EnumDisplaySettingsExW, EnumDisplaySettingsW, CDS_FULLSCREEN,
-    DEVMODEW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_ATTACHED, DISP_CHANGE_SUCCESSFUL,
+    ChangeDisplaySettingsExW, EnumDisplayDevicesW, EnumDisplaySettingsExW, EnumDisplaySettingsW, GetMonitorInfoW,
+    MonitorFromWindow, CDS_FULLSCREEN, DEVMODEW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_ATTACHED, DISP_CHANGE_SUCCESSFUL,
     DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY, DM_INTERLACED, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
@@ -142,14 +143,19 @@ fn saved() -> &'static Mutex<Saved> {
     SAVED.get_or_init(|| Mutex::new(Saved::default()))
 }
 
-/// Refresh rate of the disp the window is on (0 when unknown).
+/// Refresh rate of the monitor the window is on (0 when unknown). Asks for the
+/// current mode only; enumerating all modes takes far longer.
 pub fn current_refresh_rate(hwnd: HWND) -> f64 {
-    let displays = enumerate();
-    let Some(idx) = display_for_window(&displays, hwnd) else { return 0.0 };
-    match current_mode(&displays[idx]) {
-        Some(m) => displays[idx].modes[m].refresh_rate as f64,
-        None => 0.0,
+    let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let found = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut _)
+    };
+    if found == 0 {
+        return 0.0;
     }
+    current_devmode(&info.szDevice).map_or(0.0, |dm| current_rate(dm.dmDisplayFrequency))
 }
 
 /// Switches to the best mode for `frame_rate`. Returns true if a switch happened.

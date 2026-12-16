@@ -173,6 +173,68 @@ impl Tracker {
     }
 }
 
+/// Minimum interval between buffered-range reports.
+pub const RANGES_INTERVAL: Duration = Duration::from_millis(750);
+/// Interval for changes too small to see on the seek bar.
+pub const RANGES_INTERVAL_SMALL: Duration = Duration::from_secs(3);
+/// Bounds moving less than this (one second, in ticks) count as a small change.
+const RANGES_SMALL_TICKS: i64 = 10_000_000;
+
+/// Decides when the buffered ranges are reported. mpv reports its cache state
+/// several times a second; unchanged ranges are dropped, changes are rate
+/// limited, and the newest state is kept until it was delivered.
+#[derive(Debug, Default)]
+pub struct RangeReporter {
+    /// Newest cache state (JSON) that was not dealt with yet.
+    latest: Option<String>,
+    /// When a cache state was last parsed; `poll` runs for every mpv event.
+    parsed: Option<Instant>,
+    reported: Option<(Instant, Vec<Value>)>,
+}
+
+impl RangeReporter {
+    /// New cache state from mpv. Returns the ranges to report now, if any.
+    pub fn offer(&mut self, json_text: &str, now: Instant) -> Option<Vec<Value>> {
+        self.latest = Some(json_text.to_string());
+        self.poll(now)
+    }
+
+    /// Call regularly: returns ranges that were held back and are due now.
+    pub fn poll(&mut self, now: Instant) -> Option<Vec<Value>> {
+        let latest = self.latest.as_deref()?;
+        if self.parsed.is_some_and(|at| now.duration_since(at) < RANGES_INTERVAL) {
+            return None;
+        }
+        self.parsed = Some(now);
+        let ranges = cache_ranges(latest);
+        if let Some((at, reported)) = &self.reported {
+            if ranges == *reported {
+                self.latest = None;
+                return None;
+            }
+            if now.duration_since(*at) < RANGES_INTERVAL_SMALL && is_small_change(reported, &ranges) {
+                return None;
+            }
+        }
+        self.latest = None;
+        self.reported = Some((now, ranges.clone()));
+        Some(ranges)
+    }
+
+    /// Another file: forget everything, report its first ranges at once.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn is_small_change(old: &[Value], new: &[Value]) -> bool {
+    let bound = |range: &Value, key: &str| range.get(key).and_then(Value::as_i64).unwrap_or(0);
+    old.len() == new.len()
+        && old.iter().zip(new).all(|(o, n)| {
+            ["start", "end"].iter().all(|key| (bound(o, key) - bound(n, key)).abs() < RANGES_SMALL_TICKS)
+        })
+}
+
 /// mpv's `demuxer-cache-state` seekable ranges as Jellyfin ticks (100 ns).
 pub fn cache_ranges(json_text: &str) -> Vec<Value> {
     const TICKS_PER_SECOND: f64 = 10_000_000.0;

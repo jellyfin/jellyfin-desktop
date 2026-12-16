@@ -114,3 +114,45 @@ fn cache_ranges_convert_to_ticks() {
     assert!(cache_ranges("not json").is_empty());
     assert_eq!(cache_ranges(r#"{"seekable-ranges":[{}]}"#), vec![json!({"start": 0, "end": 0})]);
 }
+
+fn cache_json(end: f64) -> String {
+    format!(r#"{{"seekable-ranges":[{{"start":0,"end":{end}}}]}}"#)
+}
+
+fn reported_end(ranges: Option<Vec<Value>>) -> Option<i64> {
+    ranges.map(|r| r[0]["end"].as_i64().unwrap() / 10_000_000)
+}
+
+#[test]
+fn ranges_are_rate_limited_and_the_newest_is_delivered() {
+    let mut r = RangeReporter::default();
+    let t = t0();
+    assert_eq!(r.poll(t), None);
+    assert_eq!(reported_end(r.offer(&cache_json(10.0), t)), Some(10));
+    assert_eq!(r.offer(&cache_json(20.0), t + Duration::from_millis(150)), None);
+    assert_eq!(r.offer(&cache_json(30.0), t + Duration::from_millis(300)), None);
+    // no further change from mpv: the held-back state still goes out, once
+    assert_eq!(reported_end(r.poll(t + RANGES_INTERVAL)), Some(30));
+    assert_eq!(r.poll(t + RANGES_INTERVAL * 10), None);
+}
+
+#[test]
+fn unchanged_ranges_are_not_reported_again() {
+    let mut r = RangeReporter::default();
+    let t = t0();
+    r.offer(&cache_json(10.0), t);
+    assert_eq!(r.offer(&cache_json(10.0), t + RANGES_INTERVAL * 10), None);
+    r.reset();
+    assert_eq!(reported_end(r.offer(&cache_json(10.0), t)), Some(10));
+}
+
+#[test]
+fn small_changes_wait_longer_but_structural_ones_do_not() {
+    let mut r = RangeReporter::default();
+    let t = t0();
+    r.offer(&cache_json(10.0), t);
+    assert_eq!(r.offer(&cache_json(10.5), t + RANGES_INTERVAL), None);
+    assert!(r.poll(t + RANGES_INTERVAL_SMALL).is_some());
+    let two = r#"{"seekable-ranges":[{"start":0,"end":10.5},{"start":60,"end":61}]}"#;
+    assert_eq!(r.offer(two, t + RANGES_INTERVAL_SMALL + RANGES_INTERVAL).map(|v| v.len()), Some(2));
+}
