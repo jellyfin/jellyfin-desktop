@@ -1,4 +1,5 @@
-// Fetches the code of the playback screen before it is needed.
+// Fetches the code of the details page and the playback screen before it is
+// needed.
 //
 // jellyfin-web downloads that code the first time a video has started. Until it
 // has arrived the details page stays on top of the picture. This loads it once
@@ -7,7 +8,7 @@
 // nothing is loaded early and playback works as it does without this.
 (function () {
     const SETTLE_MS = 5000;
-    const PLAYBACK_SCREEN = /^playback-video/;
+    const NEXT_SCREENS = /^(itemDetails|playback-video)/;
 
     function preload() {
         if (!window.webpackChunk) return;
@@ -19,7 +20,7 @@
         const source = Function.prototype.toString.call(require.u);
         const ids = new Set([...source.matchAll(/["']?([\w-]+)["']?\s*:\s*["']/g)].map((m) => m[1]));
         for (const id of ids) {
-            if (!PLAYBACK_SCREEN.test(require.u(id))) continue;
+            if (!NEXT_SCREENS.test(require.u(id))) continue;
             require.e(id).catch((e) => console.warn('[playerPreload] not loaded early:', e));
         }
     }

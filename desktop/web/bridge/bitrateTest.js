@@ -1,4 +1,4 @@
-// Runs jellyfin-web's connection speed test when the page has gone quiet.
+// Keeps the Auto quality from asking for less than the connection can carry.
 //
 // With the quality set to Auto, jellyfin-web downloads 0.5 MB once and decides
 // from how long that took what quality to ask for, for the next hour. It does
@@ -8,6 +8,11 @@
 //
 // This holds the test back until nothing has loaded or blocked the page for a
 // moment. Starting playback waits for the result, so it ends the wait.
+//
+// jellyfin-web then only uses 70% of the measured speed. That is sensible for a
+// converted stream, but mpv buffers far ahead, so an original file that needs a
+// bit more plays fine. The server is first asked with 85%; only if it would
+// still convert the file does jellyfin-web's own request go out.
 (function () {
     const QUIET_MS = 500;
     const MAX_WAIT_MS = 8000;
@@ -51,5 +56,25 @@
             if (held.delete(release) && this.readyState === 1) send.apply(this, arguments);
         };
         held.add(release);
+    };
+
+    const ORIGINAL_SHARE = 0.85 / 0.7;
+    const isAuto = () => !Object.keys(localStorage)
+        .some((k) => /^enableautobitratebitrate-Video-/.test(k) && localStorage.getItem(k) === 'false');
+
+    const nativeFetch = window.fetch;
+    window.fetch = async function (input, init) {
+        const url = typeof input === 'string' ? input : '';
+        const limit = /\/PlaybackInfo\?/i.test(url) && !/[?&]EnableDirectPlay=false/i.test(url)
+            && Number(/[?&]MaxStreamingBitrate=(\d+)/i.exec(url)?.[1]);
+        if (limit && isAuto()) {
+            try {
+                const raised = url.replace(/([?&]MaxStreamingBitrate=)\d+/i, '$1' + Math.round(limit * ORIGINAL_SHARE));
+                const response = await nativeFetch.call(this, raised, init);
+                const sources = response.ok && (await response.clone().json()).MediaSources;
+                if (sources?.length && !sources.some((s) => s.TranscodingUrl)) return response;
+            } catch { /* ask the usual way */ }
+        }
+        return nativeFetch.apply(this, arguments);
     };
 })();

@@ -41,6 +41,10 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/fetch-mpv.ps1
 
+      - name: Web bridge tests
+        shell: bash
+        run: node --test desktop/web-tests/*.test.js
+
       - name: Unit tests with coverage (fails below 90% lines)
         shell: pwsh
         env:

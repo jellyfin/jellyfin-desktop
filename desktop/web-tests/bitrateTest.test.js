@@ -71,3 +71,52 @@ test('a test cancelled while waiting is never sent', () => {
     page.clock.advance(20000);
     assert.deepEqual(page.sent, []);
 });
+
+function playback({ needs, stored = {}, fail = false }) {
+    const asked = [];
+    const localStorage = { ...stored };
+    Object.defineProperty(localStorage, 'getItem', { value: (k) => localStorage[k] ?? null });
+    const page = createPage({
+        scripts: ['bitrateTest.js'],
+        globals: {
+            XMLHttpRequest: class { open() {} send() {} }, PerformanceObserver: class { observe() {} }, localStorage,
+            fetch: async (url) => {
+                const limit = Number(/MaxStreamingBitrate=(\d+)/.exec(url)?.[1]);
+                asked.push(limit);
+                if (fail && asked.length === 1) throw new Error('offline');
+                const body = { MediaSources: [limit >= needs ? {} : { TranscodingUrl: '/t' }] };
+                return { ok: true, json: async () => body, clone() { return this; } };
+            }
+        }
+    });
+    const ask = async (more = '') => (await (await page.window.fetch(
+        'https://s/Items/1/PlaybackInfo?MaxStreamingBitrate=28000000' + more, { method: 'POST' })).json()).MediaSources[0];
+    return { asked, ask };
+}
+
+test('an original that fits 85% of the connection is not converted', async () => {
+    const { asked, ask } = playback({ needs: 33e6 });
+    assert.deepEqual(await ask(), {});
+    assert.deepEqual(asked, [34e6]);
+});
+
+test('a conversion is only ever asked for with the usual limit', async () => {
+    const { asked, ask } = playback({ needs: 60e6 });
+    assert.ok((await ask()).TranscodingUrl);
+    assert.deepEqual(asked, [34e6, 28e6]);
+});
+
+test('a quality chosen by hand and a forced conversion are left alone', async () => {
+    const manual = playback({ needs: 33e6, stored: { 'enableautobitratebitrate-Video-false': 'false' } });
+    await manual.ask();
+    assert.deepEqual(manual.asked, [28e6]);
+    const forced = playback({ needs: 33e6 });
+    await forced.ask('&EnableDirectPlay=false');
+    assert.deepEqual(forced.asked, [28e6]);
+});
+
+test('when the first question fails the usual one is asked', async () => {
+    const { asked, ask } = playback({ needs: 33e6, fail: true });
+    await ask();
+    assert.deepEqual(asked, [34e6, 28e6]);
+});
