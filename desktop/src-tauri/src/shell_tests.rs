@@ -28,7 +28,7 @@ fn init_script_embeds_the_client_info_and_every_bridge_script() {
     assert!(info["sections"].as_array().unwrap().iter().any(|s| s["key"] == "main"));
 
     assert!(script.contains("window.jmpInfo = jmpInfo;"));
-    for part in [API_JS, HOST_KEYS_JS, THEME_JS, LAZY_IMAGES_JS, DEFERRED_CARDS_JS, HOME_WARMUP_JS, MPV_VIDEO_PLAYER_JS, MPV_AUDIO_PLAYER_JS, INPUT_PLUGIN_JS, CONNECTIVITY_HELPER_JS, NATIVESHELL_JS] {
+    for part in [API_JS, HOST_KEYS_JS, THEME_JS, LAZY_IMAGES_JS, DEFERRED_CARDS_JS, HOME_WARMUP_JS, BITRATE_TEST_JS, MPV_VIDEO_PLAYER_JS, MPV_AUDIO_PLAYER_JS, INPUT_PLUGIN_JS, CONNECTIVITY_HELPER_JS, NATIVESHELL_JS] {
         assert!(script.contains(part));
     }
     // Scripts are separated so a missing trailing newline cannot merge two files.

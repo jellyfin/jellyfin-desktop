@@ -65,7 +65,7 @@
         const url = new URL(request.url);
         return request.method === 'GET'
             && url.origin === location.origin
-            && !/\/web\/|\/Images\/|\/Section\/.*[?&]Page=/i.test(url.pathname + url.search)
+            && !/\/web\/|\/Images\/|\/BitrateTest|\/Section\/.*[?&]Page=/i.test(url.pathname + url.search)
             && !/api_?key|token/i.test(url.search)
             // A time of day (Next Up has one) is different on every visit.
             && !/\d-\d\dT\d\d(:|%3A)/i.test(url.search)
