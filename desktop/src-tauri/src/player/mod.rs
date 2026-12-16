@@ -71,10 +71,8 @@ impl Player {
     /// settings. May run on any thread.
     pub fn new(app: AppHandle, settings: Arc<Mutex<Settings>>, wid: HWND, window: HWND) -> Result<Arc<Self>> {
         let verbose = std::env::var_os("JF_MPV_VERBOSE").is_some();
-        let mpv_conf = {
-            let s = settings.lock();
-            s.conf_path().parent().map(|p| p.join("mpv.conf"))
-        };
+        let data_dir = settings.lock().conf_path().parent().map(|p| p.to_path_buf());
+        let mpv_conf = data_dir.as_ref().map(|p| p.join("mpv.conf"));
         let mpv = Mpv::with_initializer(|init| {
             // These two are required for embedding; everything else is best effort
             // (options come and go between mpv releases).
@@ -107,8 +105,19 @@ impl Player {
             opt("audio-fallback-to-null", "yes");
             opt("ad-lavc-downmix", "no");
             opt("ytdl", "no");
+            // mpv keeps compiled shaders in its own config folder, which an
+            // embedded mpv does not have; without this it compiles them again
+            // for the first video after every launch.
+            if let Some(dir) = data_dir.as_ref().map(|p| p.join("mpv-shader-cache")) {
+                if let Some(dir) = dir.to_str() {
+                    opt("gpu-shader-cache-dir", dir);
+                }
+            }
             // Windows: no system CA bundle for mpv's TLS; use the built-in defaults.
             opt("tls-ca-file", "");
+            // mpv accepts any certificate unless told otherwise, and stream
+            // addresses carry the access token.
+            opt("tls-verify", "yes");
             if let Some(conf) = &mpv_conf {
                 if conf.exists() {
                     if let Some(path) = conf.to_str() {
