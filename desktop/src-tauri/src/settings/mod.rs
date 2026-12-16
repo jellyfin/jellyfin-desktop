@@ -6,6 +6,7 @@
 //! sections, e.g. window geometry and web client state).
 
 pub mod commands;
+mod writer;
 
 #[cfg(test)]
 mod tests;
@@ -15,8 +16,10 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::{info, warn};
+pub use writer::Flusher;
+use writer::{Target, Writer};
 
 pub const SECTION_MAIN: &str = "main";
 pub const SECTION_AUDIO: &str = "audio";
@@ -90,6 +93,8 @@ pub struct Section {
     pub storage: bool,
     pub platform_ok: bool,
     values: Vec<SettingValue>,
+    /// Changed since the file this section belongs to was last saved.
+    dirty: bool,
 }
 
 impl Section {
@@ -101,6 +106,7 @@ impl Section {
             storage: false,
             platform_ok,
             values: Vec::new(),
+            dirty: false,
         }
     }
     pub fn is_hidden(&self) -> bool {
@@ -160,37 +166,40 @@ impl Section {
             }
         }
         for (key, new_value) in map {
-            if key.is_empty() {
-                continue;
-            }
-            match self.get_mut(key) {
-                Some(v) => {
-                    if v.value() == new_value {
-                        continue;
-                    }
-                    v.value = Some(new_value.clone());
-                }
-                None => {
-                    let mut v = SettingValue::new(key, Value::Null, true);
-                    v.value = Some(new_value.clone());
-                    self.values.push(v);
-                }
-            }
-            updated.insert(key.clone(), new_value.clone());
+            self.assign(key, new_value, &mut updated);
         }
         updated
     }
 
-    fn set_value(&mut self, key: &str, value: Value) -> Map<String, Value> {
-        if key == "index" {
-            return Map::new();
+    /// Stores `value` under `key` and records it in `updated`, unless the key
+    /// already has that value (or is empty).
+    fn assign(&mut self, key: &str, value: &Value, updated: &mut Map<String, Value>) {
+        if key.is_empty() {
+            return;
         }
-        let mut map = match self.all_values() {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        };
-        map.insert(key.to_string(), value);
-        self.set_values(&map)
+        match self.get_mut(key) {
+            Some(v) => {
+                if v.value() == value {
+                    return;
+                }
+                v.value = Some(value.clone());
+            }
+            None => {
+                let mut v = SettingValue::new(key, Value::Null, true);
+                v.value = Some(value.clone());
+                self.values.push(v);
+            }
+        }
+        self.dirty = true;
+        updated.insert(key.to_string(), value.clone());
+    }
+
+    fn set_value(&mut self, key: &str, value: Value) -> Map<String, Value> {
+        let mut updated = Map::new();
+        if key != "index" {
+            self.assign(key, &value, &mut updated);
+        }
+        updated
     }
 
     /// Sets a value in memory without the caller persisting it (used for state
@@ -205,20 +214,7 @@ impl Section {
             self.reset_value_no_notify(key, &mut updated);
             return updated;
         }
-        match self.get_mut(key) {
-            Some(v) => {
-                if v.value() != &value {
-                    v.value = Some(value.clone());
-                    updated.insert(key.to_string(), value);
-                }
-            }
-            None => {
-                let mut v = SettingValue::new(key, Value::Null, true);
-                v.value = Some(value.clone());
-                self.values.push(v);
-                updated.insert(key.to_string(), value);
-            }
-        }
+        self.assign(key, &value, &mut updated);
         updated
     }
 
@@ -234,6 +230,7 @@ impl Section {
         } else {
             self.values.remove(idx);
         }
+        self.dirty = true;
     }
 
     fn reset_value(&mut self, key: &str) -> Map<String, Value> {
@@ -275,8 +272,7 @@ impl Updates {
 pub struct Settings {
     version: i64,
     sections: BTreeMap<String, Section>,
-    conf_path: PathBuf,
-    storage_path: PathBuf,
+    writer: Writer,
 }
 
 fn platform_ok_from(obj: &Map<String, Value>) -> bool {
@@ -309,13 +305,12 @@ impl Settings {
         let mut s = Settings {
             version: -1,
             sections: BTreeMap::new(),
-            conf_path: profile_dir.join("jellyfin-desktop.conf"),
-            storage_path: profile_dir.join("storage.json"),
+            writer: Writer::new(profile_dir.join("jellyfin-desktop.conf"), profile_dir.join("storage.json")),
         };
         s.load_description(description_json)?;
-        s.load_conf(false)?;
+        s.load_conf(Target::Conf)?;
         s.migrate_defaults();
-        s.load_conf(true)?;
+        s.load_conf(Target::Storage)?;
         Ok(s)
     }
 
@@ -336,7 +331,9 @@ impl Settings {
             (SECTION_VIDEO, "cache", json!(75)),
         ];
         for (section, key, old_default) in rules {
-            let Some(v) = self.sections.get_mut(section).and_then(|s| s.get_mut(key)) else { continue };
+            let Some(sec) = self.sections.get_mut(section) else { continue };
+            sec.dirty = true;
+            let Some(v) = sec.get_mut(key) else { continue };
             if v.value.as_ref() == Some(&old_default) && v.default != old_default {
                 info!("settings: {section}.{key} reset from old default {old_default} to new default {}", v.default);
                 v.value = None;
@@ -345,7 +342,7 @@ impl Settings {
         if let Some(v) = self.sections.get_mut(SECTION_MAIN).and_then(|s| s.get_mut("settingsRevision")) {
             v.value = Some(json!(REVISION));
         }
-        if let Err(e) = self.save_settings() {
+        if let Err(e) = self.save_now(Target::Conf) {
             warn!("could not save migrated settings: {e}");
         }
     }
@@ -430,8 +427,9 @@ impl Settings {
         self.sections.insert(name.to_string(), section);
     }
 
-    fn load_conf(&mut self, storage: bool) -> Result<()> {
-        let path = if storage { self.storage_path.clone() } else { self.conf_path.clone() };
+    fn load_conf(&mut self, target: Target) -> Result<()> {
+        let storage = target == Target::Storage;
+        let path = self.writer.path(target).to_path_buf();
         let json: Value = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 warn!("could not parse {}: {e}", path.display());
@@ -454,7 +452,7 @@ impl Settings {
                     backup.display()
                 );
             }
-            return if storage { self.save_storage() } else { self.save_settings() };
+            return self.save_now(target);
         }
 
         if let Some(sections) = json.get("sections").and_then(Value::as_object) {
@@ -477,39 +475,58 @@ impl Settings {
                 }
             }
         }
+        // What is in memory now is what the file holds.
+        self.mark_clean(target);
         Ok(())
     }
 
-    fn write_json(path: &Path, value: &Value, pretty: bool) -> Result<()> {
-        let text = if pretty { serde_json::to_string_pretty(value)? } else { serde_json::to_string(value)? };
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
-        fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
+    fn sections_of(&mut self, target: Target) -> impl Iterator<Item = &mut Section> {
+        self.sections.values_mut().filter(move |s| s.storage == (target == Target::Storage))
+    }
+
+    fn mark_clean(&mut self, target: Target) {
+        self.sections_of(target).for_each(|s| s.dirty = false);
+    }
+
+    /// The complete content of one of the two files.
+    fn snapshot(&mut self, target: Target) -> Value {
+        let sections: Map<String, Value> =
+            self.sections_of(target).map(|s| (s.name.clone(), s.all_values())).collect();
+        json!({ "sections": sections, "version": self.version })
+    }
+
+    /// Writes a file before returning; only used while loading.
+    fn save_now(&mut self, target: Target) -> Result<()> {
+        let snapshot = self.snapshot(target);
+        self.writer.write_now(target, &snapshot)?;
+        self.mark_clean(target);
         Ok(())
     }
 
-    pub fn save_settings(&self) -> Result<()> {
-        let mut sections = Map::new();
-        for s in self.sections.values().filter(|s| !s.storage) {
-            sections.insert(s.name.clone(), s.all_values());
+    /// Queues a file for the background writer if any of its values changed
+    /// since it was last saved, including changes made without saving.
+    fn save(&mut self, target: Target) {
+        if self.sections_of(target).any(|s| s.dirty) {
+            let snapshot = self.snapshot(target);
+            self.writer.queue(target, snapshot);
+            self.mark_clean(target);
         }
-        Self::write_json(&self.conf_path, &json!({ "sections": sections, "version": self.version }), true)
     }
 
-    pub fn save_storage(&self) -> Result<()> {
-        let mut sections = Map::new();
-        for s in self.sections.values().filter(|s| s.storage) {
-            sections.insert(s.name.clone(), s.all_values());
-        }
-        Self::write_json(&self.storage_path, &json!({ "sections": sections, "version": self.version }), false)
+    /// Queues `storage.json`, for values set with `set_value_no_save`.
+    pub fn save_storage(&mut self) {
+        self.save(Target::Storage);
     }
 
-    fn save_section(&self, name: &str) {
+    /// Use this to wait for queued changes to reach the disk. Take the handle,
+    /// release the settings lock, then call `Flusher::flush`.
+    pub fn flusher(&self) -> Flusher {
+        self.writer.flusher()
+    }
+
+    fn save_section(&mut self, name: &str) {
         let storage = self.sections.get(name).map(|s| s.storage).unwrap_or(false);
-        let r = if storage { self.save_storage() } else { self.save_settings() };
-        if let Err(e) = r {
-            warn!("saving settings failed: {e:#}");
-        }
+        self.save(if storage { Target::Storage } else { Target::Conf });
     }
 
     pub fn section(&self, name: &str) -> Option<&Section> {
@@ -608,6 +625,7 @@ impl Settings {
             let mut sec = Section::new(name, -1, true);
             sec.hidden = true;
             sec.storage = true;
+            sec.dirty = true;
             self.sections.insert(name.to_string(), sec);
         }
     }
@@ -644,8 +662,8 @@ impl Settings {
             let changed = self.sections.get_mut(&name).unwrap().reset_values();
             up.push_values(&name, changed);
         }
-        let _ = self.save_settings();
-        let _ = self.save_storage();
+        self.save(Target::Conf);
+        self.save(Target::Storage);
         up
     }
 
@@ -707,7 +725,7 @@ impl Settings {
     }
 
     pub fn conf_path(&self) -> &Path {
-        &self.conf_path
+        self.writer.path(Target::Conf)
     }
 
     /// The server URL the user connected to last, or empty.
@@ -726,7 +744,7 @@ impl Settings {
     }
 
     pub fn log_summary(&self) {
-        info!("settings loaded from {} (version {})", self.conf_path.display(), self.version);
+        info!("settings loaded from {} (version {})", self.conf_path().display(), self.version);
     }
 }
 

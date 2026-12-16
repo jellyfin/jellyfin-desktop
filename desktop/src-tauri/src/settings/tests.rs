@@ -51,6 +51,7 @@ fn set_value_persists_and_reports_changes() {
     // "index" is reserved by the web client and ignored
     assert!(s.set_value(SECTION_MAIN, "index", json!(3)).is_empty());
 
+    s.flusher().flush();
     let reloaded = Settings::load(DESCRIPTION, dir.path()).unwrap();
     assert!(reloaded.bool(SECTION_MAIN, "fullscreen"));
     assert_eq!(reloaded.user_web_client(), "");
@@ -120,6 +121,7 @@ fn storage_api_handles_maps_null_and_strings() {
     // unsupported type is ignored
     assert!(s.set_values("x", json!(5)).is_empty());
 
+    s.flusher().flush();
     let storage = read_json(&dir.path().join("storage.json"));
     assert_eq!(storage["sections"]["webclient"]["serverId"], "abc");
     let reloaded = Settings::load(DESCRIPTION, dir.path()).unwrap();
@@ -326,4 +328,114 @@ fn platform_filters() {
     assert!(!platform_ok_from(&obj(json!({"platforms_excluded": ["osx", "windows"]}))));
     assert!(platform_ok_from(&obj(json!({"platforms_excluded": ["osx"]}))));
     assert!(platform_ok_from(&obj(json!({"platforms_excluded": 5}))));
+}
+
+/// Polls for a file the background writer is expected to (re)create.
+fn wait_for(path: &Path) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !path.exists() {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
+#[test]
+fn changes_reach_the_disk_without_a_flush() {
+    let (dir, mut s) = fresh();
+    let conf = dir.path().join("jellyfin-desktop.conf");
+    let storage = dir.path().join("storage.json");
+    fs::remove_file(&conf).unwrap();
+    fs::remove_file(&storage).unwrap();
+    s.set_value(SECTION_MAIN, "userWebClient", json!("http://server"));
+    assert!(wait_for(&conf));
+    assert_eq!(read_json(&conf)["sections"]["main"]["userWebClient"], "http://server");
+    assert!(!storage.exists(), "only the file that changed is written");
+    // The worker keeps going after its first write.
+    s.set_values("serverId", json!("abc"));
+    assert!(wait_for(&storage));
+    assert_eq!(read_json(&storage)["sections"]["webclient"]["serverId"], "abc");
+}
+
+#[test]
+fn unchanged_values_write_nothing() {
+    let (dir, mut s) = fresh();
+    s.set_value(SECTION_MAIN, "layout", json!("tv"));
+    s.set_values("webstate", json!({"a": 1}));
+    s.set_values("token", json!("x"));
+    s.flusher().flush();
+    // Only a write would bring the files back.
+    let conf = dir.path().join("jellyfin-desktop.conf");
+    let storage = dir.path().join("storage.json");
+    fs::remove_file(&conf).unwrap();
+    fs::remove_file(&storage).unwrap();
+    s.set_value(SECTION_MAIN, "layout", json!("tv"));
+    s.set_value(SECTION_MAIN, "fullscreen", json!(false));
+    s.set_value(SECTION_MAIN, "index", json!(4));
+    s.set_values("webstate", json!({"a": 1}));
+    s.remove_value("no-such-key");
+    s.reset_to_default(SECTION_VIDEO);
+    s.save_storage();
+    s.flusher().flush();
+    assert!(!conf.exists() && !storage.exists());
+
+    // Dropping an ad-hoc key is a change although nothing is reported for it.
+    assert!(s.set_values("webstate", json!({})).is_empty());
+    s.flusher().flush();
+    assert_eq!(read_json(&storage)["sections"]["webstate"], json!({}));
+    assert!(!conf.exists());
+}
+
+#[test]
+fn loading_an_up_to_date_profile_leaves_nothing_to_save() {
+    let (dir, mut s) = fresh();
+    s.set_value(SECTION_MAIN, "layout", json!("tv"));
+    s.set_values("webstate", json!({"a": 1}));
+    drop(s);
+    let mut s = Settings::load(DESCRIPTION, dir.path()).unwrap();
+    assert!(s.sections.values().all(|sec| !sec.dirty));
+    assert_eq!(s.string(SECTION_MAIN, "layout"), "tv", "dropping the settings saved them");
+
+    // Values set without saving go out with the next save of the same file.
+    s.set_value_no_save(SECTION_STATE, "Width", json!(1234));
+    s.set_value_no_save(SECTION_MAIN, "fullscreen", json!(true));
+    s.save_storage();
+    s.flusher().flush();
+    assert_eq!(read_json(&dir.path().join("storage.json"))["sections"]["state"]["Width"], 1234);
+    let conf = dir.path().join("jellyfin-desktop.conf");
+    assert_eq!(read_json(&conf)["sections"]["main"]["fullscreen"], false);
+    s.set_value(SECTION_MAIN, "fullscreen", json!(true));
+    s.flusher().flush();
+    assert_eq!(read_json(&conf)["sections"]["main"]["fullscreen"], true);
+}
+
+#[test]
+fn a_burst_ends_with_the_latest_value_and_no_leftovers() {
+    let (dir, mut s) = fresh();
+    for i in 0..500 {
+        s.set_value(SECTION_VIDEO, "cache", json!(1000 + i));
+        s.set_values("counter", json!(i.to_string()));
+    }
+    s.flusher().flush();
+    assert_eq!(read_json(&dir.path().join("jellyfin-desktop.conf"))["sections"]["video"]["cache"], 1499);
+    assert_eq!(read_json(&dir.path().join("storage.json"))["sections"]["webclient"]["counter"], "499");
+    assert!(!dir.path().join("jellyfin-desktop.tmp").exists());
+    assert!(!dir.path().join("storage.tmp").exists());
+}
+
+#[test]
+fn a_failed_write_is_retried_by_the_next_flush() {
+    let (dir, mut s) = fresh();
+    // A directory in place of the temporary file makes the write fail.
+    let blocker = dir.path().join("jellyfin-desktop.tmp");
+    fs::create_dir(&blocker).unwrap();
+    s.set_value(SECTION_MAIN, "layout", json!("tv"));
+    s.flusher().flush();
+    let conf = dir.path().join("jellyfin-desktop.conf");
+    assert_eq!(read_json(&conf)["sections"]["main"]["layout"], "desktop", "the old file is untouched");
+    fs::remove_dir(&blocker).unwrap();
+    s.flusher().flush();
+    assert_eq!(read_json(&conf)["sections"]["main"]["layout"], "tv");
 }
