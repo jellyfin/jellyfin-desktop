@@ -14,8 +14,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, RegisterClassW, SetWindowPos, HWND_BOTTOM,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindow, IsIconic, RegisterClassW, SetWindowPos,
+    GW_HWNDNEXT, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WNDCLASSW, WS_CHILD, WS_VISIBLE,
 };
 
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -92,19 +92,24 @@ pub fn apply_dark_title_bar(hwnd: HWND) {
     }
 }
 
-/// Resizes the child to the parent's current client area, keeping it at the bottom.
+/// Resizes the child to the parent's current client area, keeping it at the
+/// bottom. Does nothing when it already fits, and while the parent is
+/// minimized: its client area is empty then, and shrinking to nothing would
+/// make mpv resize its swapchain twice for every minimize and restore.
 pub fn resize_to_parent(hwnd: HWND, parent: HWND) {
     unsafe {
-        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        GetClientRect(parent, &mut rc);
-        SetWindowPos(
-            hwnd,
-            HWND_BOTTOM,
-            0,
-            0,
-            rc.right - rc.left,
-            rc.bottom - rc.top,
-            SWP_NOACTIVATE,
-        );
+        let mut target = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut current = target;
+        if IsIconic(parent) != 0 || GetClientRect(parent, &mut target) == 0 {
+            return;
+        }
+        GetClientRect(hwnd, &mut current);
+        let at_bottom = GetWindow(hwnd, GW_HWNDNEXT).is_null();
+        if at_bottom && (current.right, current.bottom) == (target.right, target.bottom) {
+            return;
+        }
+        // SWP_NOCOPYBITS, SWP_NOREDRAW and SWP_NOZORDER were measured to make
+        // no difference here, so the default painting stays.
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, target.right, target.bottom, SWP_NOACTIVATE);
     }
 }
