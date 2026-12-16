@@ -116,9 +116,6 @@ impl Player {
             }
             // Windows: no system CA bundle for mpv's TLS; use the built-in defaults.
             opt("tls-ca-file", "");
-            // mpv accepts any certificate unless told otherwise, and stream
-            // addresses carry the access token.
-            opt("tls-verify", "yes");
             if let Some(conf) = &mpv_conf {
                 if conf.exists() {
                     if let Some(path) = conf.to_str() {
