@@ -8,11 +8,11 @@ use crate::settings;
 use serde_json::Value;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
 use std::sync::mpsc::{channel, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{debug, info, warn};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Cmd {
     Playback(MediaPlayback),
     Metadata {
@@ -23,6 +23,83 @@ enum Cmd {
         cover_url: Option<String>,
     },
     Position(i64),
+}
+
+/// A position this close to what the controls already show is not sent.
+const POSITION_TOLERANCE: Duration = Duration::from_millis(1000);
+/// Microsoft asks for a timeline update about every five seconds while playing.
+const POSITION_REFRESH: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayState {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// Decides which updates are worth a round trip to the media controls. The web
+/// client reports the position several times a second, while Windows advances
+/// the shown position of a playing item by itself.
+#[derive(Debug, Default)]
+struct Timeline {
+    state: Option<PlayState>,
+    /// Position last sent for the current item, and when.
+    shown: Option<(Duration, Instant)>,
+}
+
+impl Timeline {
+    /// The position the controls show at `now`.
+    fn shown_at(&self, now: Instant) -> Option<Duration> {
+        let (position, sent) = self.shown?;
+        match self.state {
+            Some(PlayState::Playing) => Some(position + now.saturating_duration_since(sent)),
+            _ => Some(position),
+        }
+    }
+
+    fn send(&mut self, position: Option<Duration>, now: Instant) -> MediaPlayback {
+        self.shown = position.map(|p| (p, now));
+        let progress = position.map(MediaPosition);
+        match self.state {
+            Some(PlayState::Playing) => MediaPlayback::Playing { progress },
+            Some(PlayState::Paused) => MediaPlayback::Paused { progress },
+            _ => MediaPlayback::Stopped,
+        }
+    }
+
+    /// Returns the update to send for a new playback state, if it is new.
+    fn on_state(&mut self, playback: &MediaPlayback, now: Instant) -> Option<MediaPlayback> {
+        let state = match playback {
+            MediaPlayback::Playing { .. } => PlayState::Playing,
+            MediaPlayback::Paused { .. } => PlayState::Paused,
+            MediaPlayback::Stopped => PlayState::Stopped,
+        };
+        if self.state == Some(state) {
+            return None;
+        }
+        // Carry the position over a pause or resume; the state alone would
+        // put the timeline back to the start until the next position report.
+        let position = self.shown_at(now).filter(|_| state != PlayState::Stopped);
+        self.state = Some(state);
+        Some(self.send(position, now))
+    }
+
+    /// Returns the update to send for a reported position, if it is needed.
+    fn on_position(&mut self, position: Duration, now: Instant) -> Option<MediaPlayback> {
+        let playing = match self.state {
+            Some(PlayState::Playing) => true,
+            Some(PlayState::Paused) => false,
+            _ => return None,
+        };
+        if let (Some((_, sent)), Some(shown)) = (self.shown, self.shown_at(now)) {
+            let fresh = !playing || now.saturating_duration_since(sent) < POSITION_REFRESH;
+            let tolerance = if playing { POSITION_TOLERANCE } else { Duration::ZERO };
+            if fresh && position.abs_diff(shown) <= tolerance {
+                return None;
+            }
+        }
+        Some(self.send(Some(position), now))
+    }
 }
 
 pub struct MediaKeys {
@@ -63,41 +140,37 @@ pub fn start(app: &AppHandle, hwnd: isize) -> Option<MediaKeys> {
         info!("SystemMediaTransportControls initialized");
         let _ = controls.set_playback(MediaPlayback::Stopped);
 
-        let mut last_position = Duration::ZERO;
-        let mut last_playing: Option<bool> = None;
+        let mut timeline = Timeline::default();
+        let mut last_metadata = None;
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 Cmd::Playback(p) => {
-                    last_playing = match &p {
-                        MediaPlayback::Playing { .. } => Some(true),
-                        MediaPlayback::Paused { .. } => Some(false),
-                        MediaPlayback::Stopped => None,
-                    };
-                    if let Err(e) = controls.set_playback(p) {
-                        debug!("SMTC set_playback: {e:?}");
+                    if let Some(p) = timeline.on_state(&p, Instant::now()) {
+                        if let Err(e) = controls.set_playback(p) {
+                            debug!("SMTC set_playback: {e:?}");
+                            timeline.shown = None;
+                        }
                     }
                 }
                 Cmd::Position(ms) => {
-                    last_position = Duration::from_millis(ms.max(0) as u64);
-                    let progress = Some(MediaPosition(last_position));
-                    let playback = match last_playing {
-                        Some(true) => MediaPlayback::Playing { progress },
-                        Some(false) => MediaPlayback::Paused { progress },
-                        None => continue,
-                    };
-                    let _ = controls.set_playback(playback);
-                }
-                Cmd::Metadata { title, artist, album, duration_ms, cover_url } => {
-                    let metadata = MediaMetadata {
-                        title: Some(title.as_str()),
-                        artist: if artist.is_empty() { None } else { Some(artist.as_str()) },
-                        album: if album.is_empty() { None } else { Some(album.as_str()) },
-                        cover_url: cover_url.as_deref(),
-                        duration: if duration_ms > 0 { Some(Duration::from_millis(duration_ms as u64)) } else { None },
-                    };
-                    if let Err(e) = controls.set_metadata(metadata) {
-                        debug!("SMTC set_metadata: {e:?}");
+                    let position = Duration::from_millis(ms.max(0) as u64);
+                    if let Some(p) = timeline.on_position(position, Instant::now()) {
+                        let _ = controls.set_playback(p);
                     }
+                }
+                Cmd::Metadata { .. } => {
+                    // A new item: whatever position is shown belongs to the old one.
+                    timeline.shown = None;
+                    if last_metadata.as_ref() == Some(&cmd) {
+                        continue;
+                    }
+                    last_metadata = match set_controls_metadata(&mut controls, &cmd) {
+                        Ok(()) => Some(cmd),
+                        Err(e) => {
+                            debug!("SMTC set_metadata: {e:?}");
+                            None
+                        }
+                    };
                 }
             }
         }
@@ -109,6 +182,17 @@ pub fn start(app: &AppHandle, hwnd: isize) -> Option<MediaKeys> {
             None
         }
     }
+}
+
+fn set_controls_metadata(controls: &mut MediaControls, cmd: &Cmd) -> Result<(), souvlaki::Error> {
+    let Cmd::Metadata { title, artist, album, duration_ms, cover_url } = cmd else { return Ok(()) };
+    controls.set_metadata(MediaMetadata {
+        title: Some(title.as_str()),
+        artist: if artist.is_empty() { None } else { Some(artist.as_str()) },
+        album: if album.is_empty() { None } else { Some(album.as_str()) },
+        cover_url: cover_url.as_deref(),
+        duration: if *duration_ms > 0 { Some(Duration::from_millis(*duration_ms as u64)) } else { None },
+    })
 }
 
 fn on_event(app: &AppHandle, event: MediaControlEvent) {
@@ -199,4 +283,56 @@ pub fn set_metadata(app: &AppHandle, item: &Value, cover_url: Option<String>) {
     }
     let duration_ms = item.get("RunTimeTicks").and_then(Value::as_i64).unwrap_or(0) / 10_000;
     let _ = tx.send(Cmd::Metadata { title, artist, album, duration_ms, cover_url });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAYING: MediaPlayback = MediaPlayback::Playing { progress: None };
+    const PAUSED: MediaPlayback = MediaPlayback::Paused { progress: None };
+
+    fn ms(v: u64) -> Duration {
+        Duration::from_millis(v)
+    }
+    fn at(v: u64) -> Option<MediaPosition> {
+        Some(MediaPosition(ms(v)))
+    }
+
+    #[test]
+    fn positions_windows_extrapolates_itself_are_not_sent() {
+        let t0 = Instant::now();
+        let mut t = Timeline::default();
+        assert_eq!(t.on_position(ms(5), t0), None, "nothing is playing");
+        assert_eq!(t.on_state(&PLAYING, t0), Some(PLAYING));
+        assert_eq!(t.on_position(ms(10_000), t0), Some(MediaPlayback::Playing { progress: at(10_000) }));
+        for i in 1..10 {
+            assert_eq!(t.on_position(ms(10_000 + i * 500), t0 + ms(i * 500)), None, "{i}");
+        }
+        // refreshed after five seconds
+        assert!(t.on_position(ms(15_000), t0 + ms(5000)).is_some());
+        // seeks in both directions go out at once
+        assert!(t.on_position(ms(60_000), t0 + ms(5100)).is_some());
+        assert!(t.on_position(ms(20_000), t0 + ms(5200)).is_some());
+        // stalled playback (buffering) falls behind the extrapolation
+        assert_eq!(t.on_position(ms(20_000), t0 + ms(6000)), None);
+        assert!(t.on_position(ms(20_000), t0 + ms(6300)).is_some());
+    }
+
+    #[test]
+    fn repeated_states_are_dropped_and_pausing_keeps_the_position() {
+        let t0 = Instant::now();
+        let mut t = Timeline::default();
+        t.on_state(&PLAYING, t0);
+        assert_eq!(t.on_state(&PLAYING, t0), None);
+        t.on_position(ms(1000), t0);
+        assert_eq!(t.on_state(&PAUSED, t0 + ms(300)), Some(MediaPlayback::Paused { progress: at(1300) }));
+        assert_eq!(t.on_state(&PAUSED, t0 + ms(400)), None);
+        // paused: the same position is never repeated, any other is shown
+        assert_eq!(t.on_position(ms(1300), t0 + ms(60_000)), None);
+        assert_eq!(t.on_position(ms(1250), t0 + ms(60_000)), Some(MediaPlayback::Paused { progress: at(1250) }));
+        assert_eq!(t.on_state(&PLAYING, t0 + ms(90_000)), Some(MediaPlayback::Playing { progress: at(1250) }));
+        assert_eq!(t.on_state(&MediaPlayback::Stopped, t0 + ms(91_000)), Some(MediaPlayback::Stopped));
+        assert_eq!(t.on_state(&PLAYING, t0 + ms(92_000)), Some(PLAYING), "a new start has no position yet");
+    }
 }
