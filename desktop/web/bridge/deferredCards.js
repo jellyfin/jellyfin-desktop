@@ -10,6 +10,10 @@
 // The card component is recognised by its props (`item` and `cardOptions`) and
 // by having a key. If a jellyfin-web release changes that, or React can't be
 // found, nothing is deferred and the pages work as they do without this.
+//
+// jellyfin-web also reads the cards from the page: multi-select puts a checkbox
+// in the `.cardBox` of every `.card`, and "play all from here" collects their
+// `data-id`. So a box has those too, and hands its checkbox on to its card.
 (function () {
     const IDLE_BATCH = 4;
     const NEAR_BATCH = 12;
@@ -55,8 +59,12 @@
 
     const watcher = new IntersectionObserver((entries) => {
         for (const { target, isIntersecting } of entries) {
-            if (isIntersecting && waiting.has(target)) near.add(target);
-            else near.delete(target);
+            if (isIntersecting && waiting.has(target)) {
+                if (!target.dataset.jfdBox) sizeBoxes(target.parentNode);
+                near.add(target);
+            } else {
+                near.delete(target);
+            }
         }
         schedule();
     }, { rootMargin: '100% 50% 150% 50%' });
@@ -68,8 +76,14 @@
     }
 
     // Gives the boxes of a list the size of its real cards. Their height varies
-    // a little per row, so the average keeps the page length right.
+    // a little per row, so the average keeps the page length right. There is
+    // nothing to measure while the list is hidden or has no real card yet; that
+    // is tried again when a box comes near the view or the first card is built.
+    let measured = null; // every box of a list asks, once per update is enough
     function sizeBoxes(parent) {
+        if (measured === parent) return;
+        measured = parent;
+        queueMicrotask(() => { measured = null; });
         const cards = [...parent.children].filter((e) => !('jfdBox' in e.dataset));
         if (!cards.length) return;
         const width = cards[0].getBoundingClientRect().width;
@@ -85,6 +99,17 @@
         }
     }
 
+    function replaceBox({ box, parent }, id) {
+        const checkbox = box.querySelector('.itemSelectionPanel');
+        const cardBox = checkbox && [...parent.children]
+            .find((e) => e.dataset.id === id)?.querySelector('.cardBox');
+        if (cardBox) {
+            cardBox.classList.add('withMultiSelect');
+            cardBox.appendChild(checkbox);
+        }
+        if (!box.dataset.jfdBox) sizeBoxes(parent);
+    }
+
     function install(React, runtime) {
         const wrappers = new WeakMap(); // card component -> deferring component
 
@@ -94,9 +119,15 @@
             Deferred = function (props) {
                 const [built, setBuilt] = React.useState(() => claimEagerSlot(props.cardOptions));
                 const ref = React.useRef(null);
+                const placeholder = React.useRef(null);
                 React.useLayoutEffect(() => {
+                    if (built) {
+                        if (placeholder.current) replaceBox(placeholder.current, props.item.Id);
+                        placeholder.current = null;
+                        return;
+                    }
                     const box = ref.current;
-                    if (built || !box) return;
+                    placeholder.current = { box, parent: box.parentNode };
                     if (!box.dataset.jfdBox) sizeBoxes(box.parentNode);
                     waiting.set(box, () => setBuilt(true));
                     watcher.observe(box);
@@ -105,7 +136,9 @@
                 }, [built]);
                 return built
                     ? React.createElement(Card, props)
-                    : React.createElement('div', { ref, className: 'card', 'data-jfd-box': '' });
+                    : React.createElement('div',
+                        { ref, className: 'card', 'data-id': props.item.Id, 'data-jfd-box': '' },
+                        React.createElement('div', { className: 'cardBox' }));
             };
             wrappers.set(Card, Deferred);
             return Deferred;
