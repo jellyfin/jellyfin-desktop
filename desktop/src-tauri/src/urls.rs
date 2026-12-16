@@ -3,14 +3,22 @@
 
 use serde_json::Value;
 
-/// scheme://host[:port] of a URL, without path or query ("" when there is no scheme).
+/// scheme://host[:port] of a URL, without path or query ("" when there is no
+/// scheme). For a stream of a server that runs below a path, includes that path.
 pub fn base_url_of(url: &str) -> String {
     let (scheme, rest) = match url.split_once("://") {
         Some(x) => x,
         None => return String::new(),
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    format!("{scheme}://{host}")
+    let host_and_path = rest.split(['?', '#']).next().unwrap_or("");
+    let lower = host_and_path.to_ascii_lowercase();
+    let end = ["/videos/", "/audio/"]
+        .iter()
+        .filter_map(|route| lower.find(route))
+        .min()
+        .or_else(|| lower.find('/'))
+        .unwrap_or(host_and_path.len());
+    format!("{scheme}://{}", &host_and_path[..end])
 }
 
 /// scheme://host[:port][/path-before-/web], mirroring `SystemComponent::extractBaseUrl`.
