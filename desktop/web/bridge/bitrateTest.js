@@ -23,7 +23,8 @@
     const held = new Set();
     const releaseAll = () => held.forEach((release) => release());
     const onInput = (e) => {
-        if (held.size && (e.type !== 'keydown' || e.key === 'Enter') && e.target?.closest?.(PLAY)) releaseAll();
+        if ((e.type !== 'keydown' || e.key === 'Enter') && e.target?.closest?.(PLAY)) releaseAll();
+        else busy(); // something is about to load
     };
     document.addEventListener('pointerdown', onInput, true);
     document.addEventListener('keydown', onInput, true);

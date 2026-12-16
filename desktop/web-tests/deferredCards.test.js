@@ -199,7 +199,8 @@ function createLibrary({ modules } = {}) {
         return items.map((item) => runtime.jsx(Card, { item, cardOptions }, item.Id));
     }
     return {
-        body, state, runtime, Card, warnings,
+        body, state, runtime, Card, warnings, clock: page.clock,
+        click: () => page.documentTarget.fire('pointerdown'),
         show(items, cardOptions = { shape: 'auto' }) {
             render(runtime.jsxs('div', {
                 className: 'itemsContainer',
@@ -298,6 +299,20 @@ test('cards keep filling in while nothing but frames happen near the view, and i
     assert.ok(near < 300);
     await page.idle();
     assert.ok(page.built() > near);
+});
+
+test('nothing off screen is built right after a click, and filling goes on later', async () => {
+    const page = createLibrary();
+    page.show(makeItems(300));
+    for (let i = 0; i < 50; i++) await page.frame();
+    const before = page.built();
+    page.clock.advance(5000);
+    page.click();
+    for (let i = 0; i < 20; i++) { page.clock.advance(45); await page.idle(); }
+    assert.equal(page.built(), before);
+    page.clock.advance(200);
+    await page.finish();
+    assert.equal(page.built(), 300);
 });
 
 test('sorting, filtering and paging while boxes wait', async () => {

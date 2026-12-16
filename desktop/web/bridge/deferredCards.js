@@ -15,7 +15,11 @@
 // in the `.cardBox` of every `.card`, and "play all from here" collects their
 // `data-id`. So a box has those too, and hands its checkbox on to its card.
 (function () {
-    const IDLE_BATCH = 4;
+    // Cards off screen are never worth a delay the user can feel, so they are
+    // built in slices of about this long, and not right after a click or key.
+    const IDLE_SLICE_MS = 8;
+    const MAX_IDLE_BATCH = 8;
+    const INPUT_PAUSE_MS = 1000;
     const NEAR_BATCH = 12;
     const MIN_EAGER = 12;
 
@@ -34,10 +38,36 @@
     const near = new Set();
     let scheduled = 0; // 0 no, 1 when idle, 2 next frame
     let handle = 0;
+    let idleBatch = 2;
+    let batch = null; // the one being built: { start, size, left }
+    let lastInput = -Infinity;
+
+    const onInput = () => { lastInput = performance.now(); };
+    for (const name of ['pointerdown', 'keydown']) document.addEventListener(name, onInput, true);
+
+    // React builds the cards some time after it was asked to, so how long a
+    // batch takes is only known once its last card is there.
+    function cardBuilt() {
+        if (!batch || --batch.left > 0) return;
+        const each = (performance.now() - batch.start) / batch.size;
+        idleBatch = Math.max(1, Math.min(MAX_IDLE_BATCH, Math.floor(IDLE_SLICE_MS / Math.max(each, 0.1))));
+        batch = null;
+    }
 
     function buildBatch() {
         scheduled = 0;
-        let left = near.size ? NEAR_BATCH : IDLE_BATCH;
+        const pause = lastInput + INPUT_PAUSE_MS - performance.now();
+        if (!near.size && pause > 0) {
+            scheduled = 1;
+            handle = 0;
+            setTimeout(() => {
+                if (scheduled === 1 && !handle) { scheduled = 0; schedule(); }
+            }, pause);
+            return;
+        }
+        let left = near.size ? NEAR_BATCH : idleBatch;
+        const size = Math.min(left, near.size || waiting.size);
+        batch = size ? { start: performance.now(), size, left: size } : null;
         for (const box of near.size ? [...near] : waiting.keys()) {
             if (left-- === 0) break;
             const build = waiting.get(box);
@@ -50,11 +80,11 @@
     function schedule() {
         const wanted = near.size ? 2 : waiting.size ? 1 : 0;
         if (wanted <= scheduled) return;
-        if (scheduled === 1) cancelIdleCallback(handle);
+        if (scheduled === 1 && handle) cancelIdleCallback(handle);
         scheduled = wanted;
         handle = wanted === 2
             ? requestAnimationFrame(buildBatch)
-            : requestIdleCallback(buildBatch, { timeout: 250 });
+            : requestIdleCallback(buildBatch, { timeout: 2000 });
     }
 
     const watcher = new IntersectionObserver((entries) => {
@@ -124,6 +154,7 @@
                     if (built) {
                         if (placeholder.current) replaceBox(placeholder.current, props.item.Id);
                         placeholder.current = null;
+                        cardBuilt();
                         return;
                     }
                     const box = ref.current;
