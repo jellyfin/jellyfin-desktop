@@ -376,8 +376,9 @@
 
                 const streams = options.mediaSource?.MediaStreams || [];
 
-                // Handle audio
-                const audioRelIndex = this._audioTrackIndexToSetOnPlaying != null && this._audioTrackIndexToSetOnPlaying >= 0
+                // Handle audio. A transcode has only the chosen track, while
+                // MediaStreams still lists those of the original file.
+                const audioRelIndex = options.playMethod !== 'Transcode' && this._audioTrackIndexToSetOnPlaying != null && this._audioTrackIndexToSetOnPlaying >= 0
                     ? this.getRelativeIndexByType(streams, this._audioTrackIndexToSetOnPlaying, 'Audio')
                     : 1;
 
