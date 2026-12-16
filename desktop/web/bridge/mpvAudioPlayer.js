@@ -76,7 +76,7 @@ class mpvAudioPlayer {
         };
 
         function setCurrentSrc(options) {
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
                 const val = options.url;
                 self._currentSrc = val;
                 console.debug('playing url: ' + val);
@@ -89,8 +89,7 @@ class mpvAudioPlayer {
                     { startMilliseconds: ms, autoplay: true },
                     {type: 'music', headers: {'User-Agent': jmpInfo.userAgent}, metadata: options.item, media: {}},
                     '#1',
-                    '',
-                    resolve);
+                    '').then(resolve, reject);
             });
         }
 

@@ -352,7 +352,7 @@
          * @private
          */
         setCurrentSrc(elem, options) {
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
                 const val = options.url;
                 this._currentSrc = val;
                 console.debug(`playing url: ${val}`);
@@ -404,8 +404,7 @@
                     { startMilliseconds: ms, autoplay: true },
                     streamdata,
                     audioRelIndex,
-                    subtitleParam,
-                    resolve);
+                    subtitleParam).then(resolve, reject);
             });
         }
 

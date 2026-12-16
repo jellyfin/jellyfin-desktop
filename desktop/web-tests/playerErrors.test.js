@@ -105,3 +105,9 @@ test('a failed song shows a toast and reports the error', async () => {
     assert.equal(JSON.stringify(s.errors), '[{"type":"MEDIA_DECODE_ERROR"}]');
     assert.deepEqual(s.page.errors.filter((e) => !e.startsWith('media error')), []);
 });
+
+test('a load the player refuses rejects play()', async () => {
+    const failing = ['player_load'];
+    await assert.rejects((await startVideo(transcodable, { failing })).started, /no player_load/);
+    await assert.rejects((await startAudio({ failing })).started, /no player_load/);
+});
