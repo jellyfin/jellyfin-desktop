@@ -2,6 +2,7 @@
 //! mirroring the Qt `Log` helper (`profiles/<id>/logs/jellyfin-desktop.log`,
 //! previous runs kept as `.log.1` ... `.log.10`).
 
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,16 +16,21 @@ const MAX_LOGS: usize = 10;
 #[path = "logging_tests.rs"]
 mod tests;
 
-/// Replaces the 32 characters following known token markers with `x`.
-pub fn censor(msg: &str) -> String {
-    const MARKERS: [&str; 6] = [
-        "api_key=",
-        "X-MediaBrowser-Token%3D",
-        "X-MediaBrowser-Token=",
-        "ApiKey=",
-        "AccessToken=",
-        "AccessToken\":\"",
-    ];
+const MARKERS: [&str; 6] = [
+    "api_key=",
+    "X-MediaBrowser-Token%3D",
+    "X-MediaBrowser-Token=",
+    "ApiKey=",
+    "AccessToken=",
+    "AccessToken\":\"",
+];
+
+/// Replaces the 32 characters following known token markers with `x`. Text
+/// without a marker, which is nearly every log line, is returned as it is.
+pub fn censor(msg: &str) -> Cow<'_, str> {
+    if !MARKERS.iter().any(|marker| msg.contains(marker)) {
+        return Cow::Borrowed(msg);
+    }
     let mut out = msg.to_string();
     for marker in MARKERS {
         let mut start = 0;
@@ -39,7 +45,7 @@ pub fn censor(msg: &str) -> String {
             start = end;
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 struct CensoringFile(Mutex<File>);

@@ -25,6 +25,12 @@ fn censor_handles_short_tails_and_multibyte_text() {
 }
 
 #[test]
+fn censor_copies_only_text_with_a_token() {
+    assert!(matches!(censor("INFO player: position=12 Token= key=\"a\""), Cow::Borrowed(_)));
+    assert!(matches!(censor("https://x/?ApiKey=abc"), Cow::Owned(_)));
+}
+
+#[test]
 fn rotate_shifts_older_logs_and_drops_the_tenth() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("jellyfin-desktop.log");

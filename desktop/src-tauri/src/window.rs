@@ -6,17 +6,77 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent};
-use tracing::{debug, info, warn};
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Resource, State, WebviewWindow, WindowEvent,
+};
+use tracing::{debug, info};
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsIconic, IsZoomed};
 
 pub const MAIN_LABEL: &str = "main";
 const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 const MIN_SIZE: (u32, u32) = (213, 120);
-const GEOMETRY_SYNC_DELAY: Duration = Duration::from_secs(30);
+/// Geometry is stored once the window has stopped moving for this long ...
+const GEOMETRY_SETTLE: Duration = Duration::from_millis(500);
+/// ... or has been moving for this long without a pause.
+const GEOMETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Maximized,
+    Minimized,
+    Fullscreen,
+}
+
+/// What move and resize events leave behind for the (much slower) step that
+/// stores the geometry. It remembers the last normal size and position, so
+/// they survive the window being maximized before they were stored.
+#[derive(Debug, Default)]
+struct GeometryTracker {
+    normal: Option<(PhysicalSize<u32>, PhysicalPosition<i32>)>,
+    maximized: Option<bool>,
+    /// First and latest event since the geometry was last stored.
+    pending: Option<(Instant, Instant)>,
+    timer_running: bool,
+}
+
+impl GeometryTracker {
+    /// Records the window's current state. Minimized and fullscreen windows
+    /// say nothing about the geometry to restore, so they change nothing.
+    fn observe(&mut self, mode: Mode, size: PhysicalSize<u32>, pos: PhysicalPosition<i32>) {
+        match mode {
+            Mode::Normal => {
+                self.normal = Some((size, pos));
+                self.maximized = Some(false);
+            }
+            Mode::Maximized => self.maximized = Some(true),
+            Mode::Minimized | Mode::Fullscreen => {}
+        }
+    }
+
+    /// Notes an event; true when the caller has to start the store timer.
+    fn touch(&mut self, now: Instant) -> bool {
+        let first = self.pending.map_or(now, |(first, _)| first);
+        self.pending = Some((first, now));
+        !std::mem::replace(&mut self.timer_running, true)
+    }
+
+    /// How long the timer still has to wait. None ends the timer: the geometry
+    /// is due now or, when nothing is pending, was already stored.
+    fn remaining(&mut self, now: Instant) -> Option<Duration> {
+        let wait = self.pending.and_then(|(first, last)| {
+            let due = (last + GEOMETRY_SETTLE).min(first + GEOMETRY_MAX_DELAY);
+            due.checked_duration_since(now).filter(|d| !d.is_zero())
+        });
+        self.timer_running = wait.is_some();
+        wait
+    }
+}
 
 pub struct WindowState {
     pub settings: Arc<Mutex<Settings>>,
-    geometry_dirty: Mutex<Option<Instant>>,
+    geometry: Mutex<GeometryTracker>,
     initial_size: Mutex<Option<PhysicalSize<u32>>>,
 }
 
@@ -24,7 +84,7 @@ impl WindowState {
     pub fn new(settings: Arc<Mutex<Settings>>) -> Self {
         Self {
             settings,
-            geometry_dirty: Mutex::new(None),
+            geometry: Mutex::default(),
             initial_size: Mutex::new(None),
         }
     }
@@ -35,15 +95,11 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 /// Per-screen-configuration key prefix, identical to the Qt implementation.
-fn key_prefix(window: &WebviewWindow) -> String {
-    let monitors = window.available_monitors().unwrap_or_default();
-    if monitors.len() == 1 {
-        if let Ok(Some(primary)) = window.primary_monitor() {
-            let size = primary.size();
-            return format!("{}x{} screen: ", size.width, size.height);
-        }
+fn key_prefix(monitors: &[Monitor]) -> String {
+    match monitors {
+        [only] => format!("{}x{} screen: ", only.size().width, only.size().height),
+        _ => format!("{} screens: ", monitors.len()),
     }
-    format!("{} screens: ", monitors.len())
 }
 
 fn get_i64(settings: &Settings, key: &str) -> i64 {
@@ -70,7 +126,8 @@ fn get_string(settings: &Settings, key: &str) -> String {
 
 /// Applies the saved size/position/maximized state before the window shows.
 pub fn restore_geometry(window: &WebviewWindow, state: &WindowState) {
-    let prefix = key_prefix(window);
+    let monitors = window.available_monitors().unwrap_or_default();
+    let prefix = key_prefix(&monitors);
     let (mut width, mut height, x, y, maximized, legacy) = {
         let s = state.settings.lock();
         let legacy = get_string(&s, "geometry");
@@ -106,16 +163,12 @@ pub fn restore_geometry(window: &WebviewWindow, state: &WindowState) {
         *state.initial_size.lock() = Some(size);
 
         // Only restore the position if it intersects a monitor.
-        let fits = window
-            .available_monitors()
-            .unwrap_or_default()
-            .iter()
-            .any(|m| {
-                let p = m.position();
-                let s = m.size();
-                let (mx, my, mw, mh) = (p.x as i64, p.y as i64, s.width as i64, s.height as i64);
-                pos.0 < mx + mw && pos.0 + width as i64 > mx && pos.1 < my + mh && pos.1 + height as i64 > my
-            });
+        let fits = monitors.iter().any(|m| {
+            let p = m.position();
+            let s = m.size();
+            let (mx, my, mw, mh) = (p.x as i64, p.y as i64, s.width as i64, s.height as i64);
+            pos.0 < mx + mw && pos.0 + width as i64 > mx && pos.1 < my + mh && pos.1 + height as i64 > my
+        });
         if fits {
             let _ = window.set_position(PhysicalPosition::new(pos.0 as i32, pos.1 as i32));
         } else {
@@ -133,68 +186,128 @@ pub fn restore_geometry(window: &WebviewWindow, state: &WindowState) {
     debug!("restored geometry: rect={have_rect} maximized={maximized} prefix={prefix:?}");
 }
 
-fn save_geometry(window: &WebviewWindow, state: &WindowState) {
-    let is_maximized = window.is_maximized().unwrap_or(false);
-    let is_fullscreen = window.is_fullscreen().unwrap_or(false);
-    let prefix = key_prefix(window);
-    let mut s = state.settings.lock();
+/// The window's current mode, client size and outer position, or None when the
+/// window is gone. Runs for every move and resize step, so it only makes a few
+/// cheap calls.
+fn read_window(window: &WebviewWindow) -> Option<(Mode, PhysicalSize<u32>, PhysicalPosition<i32>)> {
+    let fullscreen = window.is_fullscreen().ok()?;
+    let hwnd = window.hwnd().ok()?;
+    let hwnd = hwnd.0 as HWND;
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut outer = client;
+    let mode = unsafe {
+        if GetClientRect(hwnd, &mut client) == 0 || GetWindowRect(hwnd, &mut outer) == 0 {
+            return None;
+        }
+        if IsIconic(hwnd) != 0 {
+            Mode::Minimized
+        } else if fullscreen {
+            Mode::Fullscreen
+        } else if IsZoomed(hwnd) != 0 {
+            // Already true when the move event of a maximize arrives, unlike
+            // Tauri's is_maximized, which only changes with the resize event.
+            Mode::Maximized
+        } else {
+            Mode::Normal
+        }
+    };
+    let size = PhysicalSize::new((client.right - client.left) as u32, (client.bottom - client.top) as u32);
+    Some((mode, size, PhysicalPosition::new(outer.left, outer.top)))
+}
 
-    if !is_maximized && !is_fullscreen {
-        if let Ok(size) = window.inner_size() {
-            let unchanged = state.initial_size.lock().map(|i| i == size).unwrap_or(false);
-            if unchanged {
-                s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}Width"), Value::Null);
-                s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}Height"), Value::Null);
-            } else {
-                s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}Width"), json!(size.width));
-                s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}Height"), json!(size.height));
-            }
-        }
-        if let Ok(pos) = window.outer_position() {
-            s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}XPosition"), json!(pos.x));
-            s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}YPosition"), json!(pos.y));
-        }
+/// Puts the tracked geometry into the settings (in memory) under the keys of
+/// the current screen configuration.
+fn store_geometry(window: &WebviewWindow, state: &WindowState) {
+    let Some((mode, size, pos)) = read_window(window) else { return };
+    let (normal, maximized) = {
+        let mut tracker = state.geometry.lock();
+        tracker.observe(mode, size, pos);
+        tracker.pending = None;
+        (tracker.normal.take(), tracker.maximized.take())
+    };
+    let monitors = window.available_monitors().unwrap_or_default();
+    if monitors.is_empty() {
+        return;
     }
-    if !is_fullscreen {
-        s.set_value_no_save(
-            settings::SECTION_STATE,
-            &format!("{prefix}Window-Maximized"),
-            json!(is_maximized),
-        );
+    let prefix = key_prefix(&monitors);
+    let initial_size = *state.initial_size.lock();
+
+    let mut s = state.settings.lock();
+    let mut set = |name: &str, value: Value| {
+        s.set_value_no_save(settings::SECTION_STATE, &format!("{prefix}{name}"), value);
+    };
+    if let Some((size, pos)) = normal {
+        let unchanged = initial_size == Some(size);
+        set("Width", if unchanged { Value::Null } else { json!(size.width) });
+        set("Height", if unchanged { Value::Null } else { json!(size.height) });
+        set("XPosition", json!(pos.x));
+        set("YPosition", json!(pos.y));
+    }
+    if let Some(maximized) = maximized {
+        set("Window-Maximized", json!(maximized));
     }
 }
 
-pub fn flush_geometry(app: &AppHandle) {
+/// Stores the geometry and queues it for writing. Main thread only.
+fn save_geometry(app: &AppHandle) {
     let Some(window) = main_window(app) else { return };
     let state = app.state::<WindowState>();
-    save_geometry(&window, &state);
-    *state.geometry_dirty.lock() = None;
-    let result = state.settings.lock().save_storage();
-    if let Err(e) = result {
-        warn!("saving window geometry failed: {e:#}");
+    store_geometry(&window, &state);
+    state.settings.lock().save_storage();
+}
+
+/// Stores the geometry and returns once every pending settings change,
+/// geometry or not, is on disk. Called when the window closes and on exit.
+pub fn flush_geometry(app: &AppHandle) {
+    save_geometry(app);
+    let flusher = app.state::<WindowState>().settings.lock().flusher();
+    flusher.flush();
+}
+
+/// `AppHandle::restart` on the main thread ends the process without an
+/// `ExitRequested` event, but drops the app's resources first, while the
+/// window still exists. The regular exit path drops them too.
+struct FlushOnExit(AppHandle);
+
+impl Resource for FlushOnExit {}
+
+impl Drop for FlushOnExit {
+    fn drop(&mut self) {
+        flush_geometry(&self.0);
     }
 }
 
-/// Hooks window events: geometry tracking (debounced to disk), fullscreen
-/// notifications and the kiosk "always fullscreen" setting.
-pub fn install_handlers(app: &AppHandle, window: &WebviewWindow) {
-    let handle = app.clone();
-    window.on_window_event(move |event| match event {
-        WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-            let state = handle.state::<WindowState>();
-            if let Some(window) = main_window(&handle) {
-                save_geometry(&window, &state);
-                let mut dirty = state.geometry_dirty.lock();
-                if dirty.is_none() {
-                    *dirty = Some(Instant::now());
-                    let h = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(GEOMETRY_SYNC_DELAY).await;
-                        flush_geometry(&h);
-                    });
-                }
+/// Called for every move and resize step: notes the new geometry and leaves
+/// storing it to a timer that fires once the window has settled.
+fn on_geometry_event(app: &AppHandle, window: &WebviewWindow) {
+    let Some((mode, size, pos)) = read_window(window) else { return };
+    let start_timer = {
+        let state = app.state::<WindowState>();
+        let mut tracker = state.geometry.lock();
+        tracker.observe(mode, size, pos);
+        tracker.touch(Instant::now())
+    };
+    if start_timer {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let wait = app.state::<WindowState>().geometry.lock().remaining(Instant::now());
+                let Some(wait) = wait else { break };
+                tokio::time::sleep(wait).await;
             }
-        }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || save_geometry(&handle));
+        });
+    }
+}
+
+/// Hooks window events: geometry tracking, and hiding to the tray on close.
+pub fn install_handlers(app: &AppHandle, window: &WebviewWindow) {
+    app.resources_table().add(FlushOnExit(app.clone()));
+    let handle = app.clone();
+    let tracked = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::Moved(_) => on_geometry_event(&handle, &tracked),
         WindowEvent::CloseRequested { api, .. } => {
             flush_geometry(&handle);
             if crate::tray::enabled(&handle) {
@@ -301,4 +414,76 @@ pub fn window_raise(app: AppHandle) {
 #[allow(dead_code)]
 pub fn settings_of(state: &State<'_, WindowState>) -> Arc<Mutex<Settings>> {
     state.settings.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(w: u32, h: u32) -> PhysicalSize<u32> {
+        PhysicalSize::new(w, h)
+    }
+    fn pos(x: i32, y: i32) -> PhysicalPosition<i32> {
+        PhysicalPosition::new(x, y)
+    }
+
+    #[test]
+    fn normal_geometry_survives_a_maximize_before_it_is_stored() {
+        let mut t = GeometryTracker::default();
+        t.observe(Mode::Normal, size(900, 600), pos(10, 20));
+        t.observe(Mode::Normal, size(1000, 700), pos(10, 20));
+        t.observe(Mode::Maximized, size(1920, 1017), pos(-8, -8));
+        assert_eq!(t.normal, Some((size(1000, 700), pos(10, 20))));
+        assert_eq!(t.maximized, Some(true));
+        // and restoring it wins again
+        t.observe(Mode::Normal, size(800, 500), pos(1, 2));
+        assert_eq!(t.normal, Some((size(800, 500), pos(1, 2))));
+        assert_eq!(t.maximized, Some(false));
+    }
+
+    #[test]
+    fn minimized_and_fullscreen_change_nothing() {
+        let mut t = GeometryTracker::default();
+        t.observe(Mode::Fullscreen, size(1920, 1080), pos(0, 0));
+        t.observe(Mode::Minimized, size(0, 0), pos(-32000, -32000));
+        assert_eq!((t.normal, t.maximized), (None, None));
+        t.observe(Mode::Maximized, size(1920, 1017), pos(-8, -8));
+        t.observe(Mode::Minimized, size(0, 0), pos(-32000, -32000));
+        assert_eq!((t.normal, t.maximized), (None, Some(true)));
+    }
+
+    #[test]
+    fn one_timer_waits_for_the_window_to_settle() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut t = GeometryTracker::default();
+        assert!(t.touch(t0), "the first event starts the timer");
+        assert!(!t.touch(t0 + ms(400)), "later ones do not");
+        assert_eq!(t.remaining(t0 + ms(500)), Some(ms(400)));
+        assert!(!t.touch(t0 + ms(600)));
+        assert_eq!(t.remaining(t0 + ms(900)), Some(ms(200)));
+        assert_eq!(t.remaining(t0 + ms(1100)), None, "due");
+        // an event before the geometry is stored starts a new timer
+        assert!(t.touch(t0 + ms(1200)));
+        // stored elsewhere in the meantime (window closed): the timer ends
+        t.pending = None;
+        assert_eq!(t.remaining(t0 + ms(1300)), None);
+        assert!(t.touch(t0 + ms(1400)));
+    }
+
+    #[test]
+    fn constant_movement_is_stored_at_the_latest_after_the_maximum_delay() {
+        let t0 = Instant::now();
+        let mut t = GeometryTracker::default();
+        t.touch(t0);
+        let almost = t0 + GEOMETRY_MAX_DELAY - Duration::from_millis(100);
+        t.touch(almost);
+        assert_eq!(t.remaining(almost), Some(Duration::from_millis(100)));
+        assert_eq!(t.remaining(t0 + GEOMETRY_MAX_DELAY), None);
+    }
+
+    #[test]
+    fn key_prefix_names_the_screen_setup() {
+        assert_eq!(key_prefix(&[]), "0 screens: ");
+    }
 }
