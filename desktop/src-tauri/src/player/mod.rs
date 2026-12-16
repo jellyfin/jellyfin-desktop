@@ -2,12 +2,17 @@
 //! Port of the Qt `PlayerComponent`.
 
 pub mod commands;
+pub mod config;
 pub mod events;
 pub mod logic;
+pub mod queue;
+pub mod seek;
 pub mod state;
+pub mod tracks;
 
 use crate::settings::{self, Settings};
 use anyhow::{anyhow, Result};
+use config::{Batch, PropValue, SentConfig};
 use libmpv2::Mpv;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -48,12 +53,18 @@ pub struct Player {
     pub stream_switch_imminent: AtomicBool,
     pub audio_delay_ms: AtomicI64,
     pub audio_reload_pending: AtomicBool,
+    seek: Mutex<seek::SeekGate>,
+    /// Also held while a track is selected, so that a finished download cannot
+    /// override a newer selection.
+    track_adds: Mutex<tracks::TrackAdds>,
+    sent_config: Mutex<SentConfig>,
     /// Top-level window handle (for display lookups).
     pub window_hwnd: std::sync::atomic::AtomicIsize,
 }
 
 impl Player {
-    /// Creates the mpv instance rendering into `wid` and applies the user's settings.
+    /// Creates the mpv instance rendering into `wid` and applies the user's
+    /// settings. May run on any thread.
     pub fn new(app: AppHandle, settings: Arc<Mutex<Settings>>, wid: HWND, window: HWND) -> Result<Arc<Self>> {
         let verbose = std::env::var_os("JF_MPV_VERBOSE").is_some();
         let mpv_conf = {
@@ -85,7 +96,10 @@ impl Player {
             opt("target-colorspace-hint", "auto");
             // Jellyfin needs unrebased timestamps for mkv transcodes.
             opt("demuxer-mkv-probe-start-time", "no");
-            opt("demuxer-lavf-probe-info", "yes");
+            // Probe only formats that need it (TS, HLS). MP4 headers are complete;
+            // probing them costs an extra request before the first frame when
+            // resuming a file whose index is at its end.
+            opt("demuxer-lavf-probe-info", "auto");
             opt("audio-fallback-to-null", "yes");
             opt("ad-lavc-downmix", "no");
             opt("ytdl", "no");
@@ -115,6 +129,9 @@ impl Player {
             stream_switch_imminent: AtomicBool::new(false),
             audio_delay_ms: AtomicI64::new(0),
             audio_reload_pending: AtomicBool::new(false),
+            seek: Mutex::default(),
+            track_adds: Mutex::default(),
+            sent_config: Mutex::default(),
             window_hwnd: std::sync::atomic::AtomicIsize::new(window as isize),
         });
 
@@ -122,14 +139,28 @@ impl Player {
 
         player.update_audio_device_list();
         player.set_audio_configuration();
-        player.set_video_configuration();
         player.set_subtitle_configuration();
-        player.set_other_configuration();
+        player.update_video_configuration();
         Ok(player)
     }
 
-    fn set<T: libmpv2::SetData + std::fmt::Debug + Clone>(&self, name: &str, value: T) {
-        if let Err(e) = self.mpv.set_property(name, value.clone()) {
+    /// Sets one option right away.
+    fn set(&self, name: &str, value: impl Into<PropValue>) {
+        let value = value.into();
+        // Held until mpv has the value, so a batch cannot get in between.
+        let mut sent = self.sent_config.lock();
+        sent.changed_elsewhere(name, &value);
+        self.send(name, &value);
+    }
+
+    fn send(&self, name: &str, value: &PropValue) {
+        let result = match value {
+            PropValue::Str(v) => self.mpv.set_property(name, v.as_str()),
+            PropValue::Int(v) => self.mpv.set_property(name, *v),
+            PropValue::Float(v) => self.mpv.set_property(name, *v),
+            PropValue::Bool(v) => self.mpv.set_property(name, *v),
+        };
+        if let Err(e) = result {
             debug!("mpv set {name}={value:?} failed: {e}");
         }
     }
@@ -138,6 +169,19 @@ impl Player {
         if let Err(e) = self.mpv.command(name, args) {
             warn!("mpv command {name} {args:?} failed: {e}");
         }
+    }
+
+    /// Starts a command without waiting for it; its reply event carries `request`.
+    fn command_async(&self, request: u64, name: &str, args: &[&str]) -> bool {
+        let words: Result<Vec<_>, _> = std::iter::once(&name).chain(args).map(|w| std::ffi::CString::new(*w)).collect();
+        let Ok(words) = words else { return false };
+        let mut ptrs: Vec<_> = words.iter().map(|w| w.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
+        // SAFETY: a NULL-terminated list of C strings; mpv copies them before returning.
+        let rc = unsafe { libmpv2_sys::mpv_command_async(self.mpv.ctx.as_ptr(), request, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            warn!("mpv command {name} {args:?} failed: {rc}");
+        }
+        rc >= 0
     }
 
     pub fn get_string(&self, name: &str) -> Option<String> {
@@ -160,6 +204,12 @@ impl Player {
     }
 
     // ---- playback -----------------------------------------------------------
+
+    /// Nothing that was asked of the playing file applies any more.
+    fn file_ended(&self) {
+        self.seek.lock().reset();
+        self.track_adds.lock().file_changed();
+    }
 
     pub fn load(&self, url: &str, options: &Value, metadata: &Value, audio: Value, subtitle: Value) {
         self.stop();
@@ -194,14 +244,39 @@ impl Player {
         self.set("pause", true);
     }
     pub fn stop(&self) {
+        self.file_ended();
         self.command("stop", &[]);
     }
     pub fn clear_queue(&self) {
         self.command("playlist-clear", &[]);
     }
     pub fn seek_to(&self, ms: i64) {
-        let secs = ms as f64 / 1000.0;
-        self.command("seek", &[&secs.to_string(), "absolute+exact"]);
+        // The lock also covers sending, to keep the seeks in the gate's order.
+        let mut gate = self.seek.lock();
+        let precision = gate.request(ms);
+        if !self.send_seek(ms, precision) {
+            gate.reset();
+        }
+    }
+    /// mpv shows the position of the last seek; sends the exact one if it is due.
+    fn seek_finished(&self) {
+        let mut gate = self.seek.lock();
+        if let Some(ms) = gate.restarted() {
+            if !self.send_seek(ms, seek::Precision::Exact) {
+                gate.reset();
+            }
+        }
+    }
+    fn send_seek(&self, ms: i64, precision: seek::Precision) -> bool {
+        let secs = (ms as f64 / 1000.0).to_string();
+        let result = self.mpv.command("seek", &[&secs, precision.flags()]);
+        if let Err(e) = &result {
+            warn!("mpv seek to {secs} failed: {e}");
+        }
+        result.is_ok()
+    }
+    fn reported_position(&self, actual: f64) -> f64 {
+        self.seek.lock().reported_position(actual)
     }
     pub fn set_volume(&self, volume: i64) {
         self.set("volume", volume as f64);
@@ -229,24 +304,29 @@ impl Player {
     pub fn set_subtitle_delay(&self, ms: i64) {
         self.set("sub-delay", ms as f64 / 1000.0);
     }
+    /// Queues an mpv command line behind the player commands already issued.
     pub fn user_command(&self, command: &str) {
-        let ptr = self.mpv.ctx.as_ptr();
+        commands::enqueue_user_command(&self.app, command.to_string());
+    }
+    fn run_user_command(&self, command: &str) {
         if let Ok(c) = std::ffi::CString::new(command) {
             unsafe {
-                libmpv2_sys::mpv_command_string(ptr, c.as_ptr());
+                libmpv2_sys::mpv_command_string(self.mpv.ctx.as_ptr(), c.as_ptr());
             }
         }
+        // It may have changed any option.
+        self.sent_config.lock().invalidate();
     }
 
     // ---- stream selection --------------------------------------------------
 
     pub fn set_audio_stream(&self, stream: Value) {
         self.playback.lock().current_audio_stream = stream.clone();
-        self.reselect_stream(&stream, MediaType::Audio);
+        self.reselect_stream(&stream, MediaType::Audio, None);
     }
     pub fn set_subtitle_stream(&self, stream: Value) {
         self.playback.lock().current_subtitle_stream = stream.clone();
-        self.reselect_stream(&stream, MediaType::Subtitle);
+        self.reselect_stream(&stream, MediaType::Subtitle, None);
     }
 
     fn find_streams_for_url(&self, url: &str) -> Vec<Value> {
@@ -256,22 +336,72 @@ impl Player {
 
     /// Selects a track from either a Jellyfin relative index (integer, already
     /// 1-based for mpv; negative disables) or the legacy "#id" / "#,url" string.
-    pub fn reselect_stream(&self, selection: &Value, target: MediaType) {
-        let (type_name, id_prop, add_cmd) = match target {
-            MediaType::Subtitle => ("sub", "sid", "sub-add"),
-            MediaType::Audio => ("audio", "aid", "audio-add"),
+    /// An external track that mpv does not have yet is downloaded in the
+    /// background and selected when it is there. Returns true if it took over
+    /// `hook` and will continue it then.
+    fn reselect_stream(&self, selection: &Value, target: MediaType, hook: Option<u64>) -> bool {
+        let mut adds = self.track_adds.lock();
+        adds.supersede(target);
+        let id_prop = match target {
+            MediaType::Subtitle => "sid",
+            MediaType::Audio => "aid",
         };
         match logic::parse_stream_selection(selection) {
             logic::StreamSelection::Disable => self.set(id_prop, "no"),
             logic::StreamSelection::Index(index) => self.set(id_prop, index),
             logic::StreamSelection::External { id, name } => {
                 if !name.is_empty() && self.find_streams_for_url(&name).is_empty() {
-                    self.command(add_cmd, &[&name]);
+                    if adds.resume(target, &id, &name) {
+                        return false;
+                    }
+                    let command = match target {
+                        MediaType::Subtitle => "sub-add",
+                        MediaType::Audio => "audio-add",
+                    };
+                    let request = adds.begin(target, &id, &name, hook);
+                    // "auto": add it without selecting it.
+                    if self.command_async(request, command, &[&name, "auto"]) {
+                        return hook.is_some();
+                    }
+                    adds.finish(request);
                 }
-                let tracks = self.get_json("track-list").as_array().cloned().unwrap_or_default();
-                let chosen = logic::choose_track(&tracks, type_name, &id, &name, target == MediaType::Audio);
-                self.set(id_prop, chosen.as_str());
+                self.select_external(target, &id, &name);
             }
+        }
+        false
+    }
+
+    fn select_external(&self, target: MediaType, id: &str, name: &str) {
+        let (type_name, id_prop) = match target {
+            MediaType::Subtitle => ("sub", "sid"),
+            MediaType::Audio => ("audio", "aid"),
+        };
+        let tracks = self.get_json("track-list").as_array().cloned().unwrap_or_default();
+        let chosen = logic::choose_track(&tracks, type_name, id, name, target == MediaType::Audio);
+        self.set(id_prop, chosen.as_str());
+    }
+
+    /// The `sub-add` / `audio-add` started as `request` is done.
+    fn track_added(&self, request: u64, error: i32) {
+        let hook = {
+            let mut adds = self.track_adds.lock();
+            let Some(added) = adds.finish(request) else { return };
+            if added.wanted {
+                if error < 0 {
+                    warn!("adding external {:?} track failed: {error}", added.target);
+                }
+                self.select_external(added.target, &added.id, &added.url);
+            }
+            added.hook
+        };
+        if let Some(id) = hook {
+            self.continue_hook(id);
+        }
+    }
+
+    fn continue_hook(&self, id: u64) {
+        unsafe {
+            libmpv2_sys::mpv_hook_continue(self.mpv.ctx.as_ptr(), id);
         }
     }
 
@@ -281,9 +411,20 @@ impl Player {
         self.set_audio_configuration();
         self.set_other_configuration();
     }
+    /// Runs on every load; sends nothing when mpv already has all of it.
     pub fn update_video_configuration(&self) {
-        self.set_video_configuration();
-        self.set_other_configuration();
+        let mut sent = self.sent_config.lock();
+        let mut batch = Batch::default();
+        self.video_configuration(&mut batch);
+        for (key, value) in self.other_configuration() {
+            batch.set(&key, value);
+        }
+        if sent.update(&batch) {
+            debug!("sending video configuration");
+            for (name, value) in &batch.0 {
+                self.send(name, value);
+            }
+        }
     }
     pub fn update_subtitle_configuration(&self) {
         self.set_subtitle_configuration();
@@ -291,34 +432,33 @@ impl Player {
     }
     pub fn update_configuration(&self) {
         self.set_audio_configuration();
-        self.set_video_configuration();
         self.set_subtitle_configuration();
-        self.set_other_configuration();
+        self.update_video_configuration();
     }
 
     pub fn set_audio_configuration(&self) {
-        let s = self.settings.lock();
-        let device_type = s.string(settings::SECTION_AUDIO, "devicetype");
-        self.set("audio-exclusive", s.bool(settings::SECTION_AUDIO, "exclusive"));
-        drop(s);
+        // Read everything first: the UI thread needs the settings lock too and
+        // must not wait for mpv.
+        let sec = settings::SECTION_AUDIO;
+        let (exclusive, normalize, passthrough, layout, do_ac3, device) = {
+            let s = self.settings.lock();
+            let device_type = s.string(sec, "devicetype");
+            (
+                s.bool(sec, "exclusive"),
+                s.bool(sec, "normalize"),
+                logic::passthrough_codecs(&device_type, |codec| s.bool(sec, &format!("passthrough.{codec}"))),
+                logic::channel_layout(&device_type, &s.string(sec, "channels")),
+                logic::ac3_transcoding(&device_type, s.bool(sec, "passthrough.ac3")),
+                s.string(sec, "device"),
+            )
+        };
+        self.set("audio-exclusive", exclusive);
         self.update_audio_device();
-        let s = self.settings.lock();
-
-        let normalize = s.bool(settings::SECTION_AUDIO, "normalize");
         self.set("audio-normalize-downmix", if normalize { "yes" } else { "no" });
         self.set("audio-swresample-o", "surround_mix_level=1");
-
-        let passthrough =
-            logic::passthrough_codecs(&device_type, |codec| s.bool(settings::SECTION_AUDIO, &format!("passthrough.{codec}")));
         let passthrough_str = passthrough.join(",");
         self.set("audio-spdif", passthrough_str.as_str());
-
-        let layout = logic::channel_layout(&device_type, &s.string(settings::SECTION_AUDIO, "channels"));
         self.set("audio-channels", layout.as_str());
-
-        let do_ac3 = logic::ac3_transcoding(&device_type, s.bool(settings::SECTION_AUDIO, "passthrough.ac3"));
-        let device = s.string(settings::SECTION_AUDIO, "device");
-        drop(s);
 
         let was_ac3 = {
             let mut pb = self.playback.lock();
@@ -340,17 +480,17 @@ impl Player {
         );
     }
 
-    pub fn set_video_configuration(&self) {
+    fn video_configuration(&self, batch: &mut Batch) {
         let s = self.settings.lock();
         let sync_mode = s.string(settings::SECTION_VIDEO, "sync_mode");
-        self.set("video-sync", sync_mode.as_str());
+        batch.set("video-sync", sync_mode.as_str());
 
         let (hwdec, image_format) = logic::hwdec_options(&s.string(settings::SECTION_VIDEO, "hardwareDecoding"));
-        self.set("hwdec", hwdec);
-        self.set("hwdec-image-format", image_format);
+        batch.set("hwdec", hwdec);
+        batch.set("hwdec-image-format", image_format);
 
         let deinterlace = s.bool(settings::SECTION_VIDEO, "deinterlace");
-        self.set("deinterlace", if deinterlace { "yes" } else { "no" });
+        batch.set("deinterlace", if deinterlace { "yes" } else { "no" });
 
         let cache_mb = s.i64(settings::SECTION_VIDEO, "cache");
         let cache_on_disk = s.bool(settings::SECTION_VIDEO, "cache_on_disk");
@@ -362,8 +502,11 @@ impl Player {
         // is not enough room for a useful cache, fall back to the memory cache.
         let disk_budget = if cache_on_disk {
             cache_dir.as_ref().and_then(|dir| {
-                std::fs::create_dir_all(dir).ok()?;
-                let free = free_disk_space(dir)?;
+                // The folder is there except on the first run.
+                let free = free_disk_space(dir).or_else(|| {
+                    std::fs::create_dir_all(dir).ok()?;
+                    free_disk_space(dir)
+                })?;
                 match logic::disk_cache_budget(free) {
                     Some(budget) => Some((dir.clone(), budget)),
                     None => {
@@ -378,32 +521,40 @@ impl Player {
         match disk_budget {
             Some((dir, budget)) => {
                 if let Some(d) = dir.to_str() {
-                    self.set("cache-dir", d);
+                    batch.set("cache-dir", d);
                 }
-                self.set("cache-on-disk", "yes");
+                batch.set("cache-on-disk", "yes");
                 let (max, back) = logic::disk_cache_bytes(budget);
-                self.set("demuxer-max-bytes", max);
-                self.set("demuxer-max-back-bytes", back);
+                batch.set("demuxer-max-bytes", max);
+                batch.set("demuxer-max-back-bytes", back);
                 info!("disk cache enabled, budget {} MB", budget / (1024 * 1024));
             }
             None => {
-                self.set("cache-on-disk", "no");
+                batch.set("cache-on-disk", "no");
                 let (max, back) = logic::memory_cache_bytes(cache_mb);
-                self.set("demuxer-max-bytes", max);
-                self.set("demuxer-max-back-bytes", back);
+                batch.set("demuxer-max-bytes", max);
+                batch.set("demuxer-max-back-bytes", back);
             }
         }
 
         let display_fps = crate::display::current_refresh_rate(self.window_hwnd());
         if display_fps > 0.0 {
-            self.set("display-fps-override", display_fps);
+            batch.set("display-fps-override", display_fps);
         }
 
-        self.set_audio_delay(self.audio_delay_ms.load(Ordering::Relaxed));
-        self.update_video_aspect_settings();
+        batch.set("audio-delay", self.audio_delay_secs(display_fps));
+        self.aspect_configuration(batch);
     }
 
     pub fn update_video_aspect_settings(&self) {
+        let mut batch = Batch::default();
+        self.aspect_configuration(&mut batch);
+        for (name, value) in batch.0 {
+            self.set(&name, value);
+        }
+    }
+
+    fn aspect_configuration(&self, batch: &mut Batch) {
         let mode = self.settings.lock().string(settings::SECTION_VIDEO, "aspect");
         let video_aspect = self
             .get_json("video-dec-params")
@@ -411,67 +562,80 @@ impl Player {
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let Some(a) = logic::aspect_settings(&mode, video_aspect) else { return };
-        self.set("video-unscaled", a.unscaled);
-        self.set("video-aspect-override", a.force_aspect.as_str());
-        self.set("keepaspect", a.keep_aspect);
-        self.set("panscan", a.panscan);
+        batch.set("video-unscaled", a.unscaled);
+        batch.set("video-aspect-override", a.force_aspect.as_str());
+        batch.set("keepaspect", a.keep_aspect);
+        batch.set("panscan", a.panscan);
     }
 
     pub fn set_subtitle_configuration(&self) {
+        let mut batch = Batch::default();
         let s = self.settings.lock();
         let sec = settings::SECTION_SUBTITLES;
         let scale_border = s.bool(sec, "ass_scale_border_and_shadow");
-        self.set(
+        batch.set(
             "sub-ass-style-overrides",
             if scale_border { "ScaledBorderAndShadow=yes" } else { "ScaledBorderAndShadow=no" },
         );
         let override_mode = s.string(sec, "ass_style_override");
         if !override_mode.is_empty() {
-            self.set("sub-ass-override", override_mode.as_str());
+            batch.set("sub-ass-override", override_mode.as_str());
         }
         if let Some(scale) = logic::subtitle_scale(s.i64(sec, "size")) {
-            self.set("sub-scale", scale);
+            batch.set("sub-scale", scale);
         }
         let font = s.string(sec, "font");
         if !font.is_empty() {
-            self.set("sub-font", font.as_str());
+            batch.set("sub-font", font.as_str());
         }
         let color = s.string(sec, "color");
         if !color.is_empty() {
-            self.set("sub-color", color.as_str());
+            batch.set("sub-color", color.as_str());
         }
         let border_color = s.string(sec, "border_color");
         if !border_color.is_empty() {
-            self.set("sub-border-color", border_color.as_str());
+            batch.set("sub-border-color", border_color.as_str());
         }
         let border_size = s.i64(sec, "border_size");
         if border_size != -1 {
-            self.set("sub-border-size", border_size);
+            batch.set("sub-border-size", border_size);
         }
         if let Some(color) =
             logic::subtitle_back_color(&s.string(sec, "background_color"), &s.string(sec, "background_transparency"))
         {
-            self.set("sub-back-color", color.as_str());
+            batch.set("sub-back-color", color.as_str());
         }
         if let Some((align, pos)) = logic::subtitle_placement(&s.string(sec, "placement")) {
-            self.set("sub-align-x", align.as_str());
-            self.set("sub-pos", pos);
+            batch.set("sub-align-x", align.as_str());
+            batch.set("sub-pos", pos);
+        }
+        drop(s);
+        for (name, value) in batch.0 {
+            self.set(&name, value);
         }
     }
 
+    fn other_configuration(&self) -> Vec<(String, String)> {
+        logic::parse_other_conf(&self.settings.lock().string(settings::SECTION_OTHER, "other_conf"))
+    }
+
     pub fn set_other_configuration(&self) {
-        let other = self.settings.lock().string(settings::SECTION_OTHER, "other_conf");
-        for (key, value) in logic::parse_other_conf(&other) {
-            self.set(key.as_str(), value.as_str());
+        for (key, value) in self.other_configuration() {
+            self.set(key.as_str(), value);
         }
     }
 
     pub fn set_audio_delay(&self, ms: i64) {
         self.audio_delay_ms.store(ms, Ordering::Relaxed);
         let display_fps = crate::display::current_refresh_rate(self.window_hwnd());
+        self.set("audio-delay", self.audio_delay_secs(display_fps));
+    }
+
+    /// The requested delay plus the configured one for the refresh rate.
+    fn audio_delay_secs(&self, display_fps: f64) -> f64 {
         let key = logic::audio_delay_key(display_fps);
         let fixed = self.settings.lock().f64(settings::SECTION_VIDEO, key);
-        self.set("audio-delay", (fixed + ms as f64) / 1000.0);
+        (fixed + self.audio_delay_ms.load(Ordering::Relaxed) as f64) / 1000.0
     }
 
     fn window_hwnd(&self) -> HWND {

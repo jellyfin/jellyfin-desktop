@@ -5,8 +5,9 @@
 
 use super::{MediaType, Player};
 use anyhow::Result;
-use libmpv2::events::{Event, PropertyData};
 use libmpv2::Format;
+use libmpv2_sys as sys;
+use std::ffi::{c_char, c_int, CStr};
 use std::sync::Arc;
 use tauri::Emitter;
 use tracing::{debug, info, warn};
@@ -24,7 +25,40 @@ const PROP_CACHE_STATE: u64 = 9;
 const HOOK_ON_LOAD: u64 = 1;
 const HOOK_ON_PRELOADED: u64 = 2;
 
-use super::state::{EndReason, State, StateUpdate, Tracker};
+use super::state::{EndReason, RangeReporter, State, StateUpdate, Tracker};
+
+/// The value of an observed property; `None` when it is unavailable.
+enum Prop<'a> {
+    None,
+    Flag(bool),
+    Int64(i64),
+    Double(f64),
+    Str(&'a str),
+}
+
+/// # Safety
+/// `ptr` must be null or a C string that outlives the returned value.
+unsafe fn text<'a>(ptr: *const c_char) -> &'a str {
+    if ptr.is_null() {
+        return "";
+    }
+    CStr::from_ptr(ptr).to_str().unwrap_or("")
+}
+
+/// # Safety
+/// `prop` must come from the current MPV_EVENT_PROPERTY_CHANGE event.
+unsafe fn property_value(prop: &sys::mpv_event_property) -> Prop<'_> {
+    if prop.data.is_null() {
+        return Prop::None;
+    }
+    match prop.format {
+        sys::mpv_format_MPV_FORMAT_FLAG => Prop::Flag(*(prop.data as *const c_int) != 0),
+        sys::mpv_format_MPV_FORMAT_INT64 => Prop::Int64(*(prop.data as *const i64)),
+        sys::mpv_format_MPV_FORMAT_DOUBLE => Prop::Double(*(prop.data as *const f64)),
+        sys::mpv_format_MPV_FORMAT_STRING => Prop::Str(text(*(prop.data as *const *const c_char))),
+        _ => Prop::None,
+    }
+}
 
 /// Turns a state-machine result into the `player:*` events the web client expects.
 fn apply_update(player: &Player, tracker: &Tracker, update: StateUpdate) {
@@ -97,28 +131,43 @@ pub fn start(player: Arc<Player>) -> Result<()> {
 
 fn event_loop(player: Arc<Player>) {
     let mut tracker = Tracker::new();
+    let mut ranges = RangeReporter::default();
+    let ctx = player.mpv.ctx.as_ptr();
     loop {
-        let Some(result) = player.mpv.wait_event(1.0) else { continue };
-        let event = match result {
-            Ok(ev) => ev,
-            Err(e) => {
-                debug!("mpv event error: {e}");
-                continue;
-            }
-        };
-        let mut state_dirty = true;
-        match event {
-            Event::Shutdown => {
+        if let Some(due) = ranges.poll(std::time::Instant::now()) {
+            emit(&player, "bufferedRangesUpdated", (due,));
+        }
+        // Read events directly: libmpv2's wait_event drops the request id of
+        // failed asynchronous commands, which is needed to finish them.
+        // SAFETY: only this thread waits for events, and an event's data stays
+        // valid until the next mpv_wait_event.
+        let event = unsafe { *sys::mpv_wait_event(ctx, 1.0) };
+        let mut state_dirty = false;
+        match event.event_id {
+            sys::mpv_event_id_MPV_EVENT_SHUTDOWN => {
                 info!("mpv shutdown");
                 break;
             }
-            Event::StartFile => tracker.start_file(),
-            Event::EndFile(reason) => {
-                tracker.end_file(match reason {
-                    libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => EndReason::Error,
-                    libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP => EndReason::Stop,
+            sys::mpv_event_id_MPV_EVENT_START_FILE => {
+                ranges.reset();
+                tracker.start_file();
+                state_dirty = true;
+            }
+            sys::mpv_event_id_MPV_EVENT_END_FILE => {
+                player.file_ended();
+                ranges.reset();
+                let end = unsafe { *(event.data as *const sys::mpv_event_end_file) };
+                if end.error < 0 {
+                    // As before, a failed file is only logged; the state stays.
+                    debug!("mpv event error: file ended with error {}", end.error);
+                    continue;
+                }
+                tracker.end_file(match end.reason {
+                    sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => EndReason::Error,
+                    sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP => EndReason::Stop,
                     _ => EndReason::Eof,
                 });
+                state_dirty = true;
                 let switching = player
                     .stream_switch_imminent
                     .swap(false, std::sync::atomic::Ordering::Relaxed);
@@ -136,28 +185,37 @@ fn event_loop(player: Arc<Player>) {
                     });
                 }
             }
-            Event::PropertyChange { change, reply_userdata, .. } => {
-                state_dirty = handle_property(&player, &mut tracker, reply_userdata, change);
+            sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART => player.seek_finished(),
+            sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY => player.track_added(event.reply_userdata, event.error),
+            sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
+                let value = unsafe { property_value(&*(event.data as *const sys::mpv_event_property)) };
+                if event.reply_userdata == PROP_CACHE_STATE {
+                    if let Prop::Str(s) = value {
+                        if let Some(due) = ranges.offer(s, std::time::Instant::now()) {
+                            emit(&player, "bufferedRangesUpdated", (due,));
+                        }
+                    }
+                } else {
+                    state_dirty = handle_property(&player, &mut tracker, event.reply_userdata, value);
+                }
             }
-            Event::LogMessage { prefix, text, log_level, .. } => {
-                let line = format!("{prefix}: {}", text.trim_end());
-                if log_level <= libmpv2_sys::mpv_log_level_MPV_LOG_LEVEL_ERROR {
-                    warn!(target: "mpv", "{line}");
-                } else if log_level <= libmpv2_sys::mpv_log_level_MPV_LOG_LEVEL_WARN {
+            sys::mpv_event_id_MPV_EVENT_LOG_MESSAGE => {
+                let (prefix, message, level) = unsafe {
+                    let m = &*(event.data as *const sys::mpv_event_log_message);
+                    (text(m.prefix), text(m.text), m.log_level)
+                };
+                let line = format!("{prefix}: {}", message.trim_end());
+                if level <= sys::mpv_log_level_MPV_LOG_LEVEL_WARN {
                     warn!(target: "mpv", "{line}");
                 } else {
                     debug!(target: "mpv", "{line}");
                 }
-                state_dirty = false;
             }
-            Event::Deprecated(raw) => {
-                if raw.event_id == libmpv2_sys::mpv_event_id_MPV_EVENT_HOOK {
-                    let hook = unsafe { *(raw.data as *const libmpv2_sys::mpv_event_hook) };
-                    handle_hook(&player, hook.id);
-                }
-                state_dirty = false;
+            sys::mpv_event_id_MPV_EVENT_HOOK => {
+                let hook = unsafe { *(event.data as *const sys::mpv_event_hook) };
+                handle_hook(&player, event.reply_userdata, hook.id);
             }
-            _ => state_dirty = false,
+            _ => {}
         }
 
         if state_dirty {
@@ -167,8 +225,9 @@ fn event_loop(player: Arc<Player>) {
     }
 }
 
-fn handle_hook(player: &Player, id: u64) {
-    match id {
+/// `hook` is our id from `mpv_hook_add`, `id` the one mpv wants back.
+fn handle_hook(player: &Player, hook: u64, id: u64) {
+    match hook {
         HOOK_ON_LOAD => {
             // Switch the display to the media's frame rate before loading, then
             // give the monitor time to settle (mode changes can break hwdec init).
@@ -188,40 +247,44 @@ fn handle_hook(player: &Player, id: u64) {
                 let pb = player.playback.lock();
                 (pb.current_subtitle_stream.clone(), pb.current_audio_stream.clone())
             };
-            player.reselect_stream(&sub, MediaType::Subtitle);
-            player.reselect_stream(&audio, MediaType::Audio);
+            // External subtitles arrive while the file already plays. Playback
+            // must not start without sound though, so an external audio track
+            // keeps the hook until it is there (see `track_added`).
+            player.reselect_stream(&sub, MediaType::Subtitle, None);
+            if player.reselect_stream(&audio, MediaType::Audio, Some(id)) {
+                return;
+            }
         }
         _ => {}
     }
-    unsafe {
-        libmpv2_sys::mpv_hook_continue(player.mpv.ctx.as_ptr(), id);
-    }
+    player.continue_hook(id);
 }
 
 /// Returns true when the playback state machine should be re-evaluated.
-fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: PropertyData<'_>) -> bool {
+fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: Prop<'_>) -> bool {
     match id {
         PROP_PAUSE => {
-            if let PropertyData::Flag(v) = data {
+            if let Prop::Flag(v) = data {
                 t.paused = v;
             }
             true
         }
         PROP_CORE_IDLE => {
-            if let PropertyData::Flag(v) = data {
+            if let Prop::Flag(v) = data {
                 t.playback_active = !v;
             }
             true
         }
         PROP_BUFFERING => {
             t.buffering_percentage = match data {
-                PropertyData::Int64(v) => v,
+                Prop::Int64(v) => v,
                 _ => 100,
             };
             true
         }
         PROP_PLAYBACK_TIME => {
-            if let PropertyData::Double(pos) = data {
+            if let Prop::Double(pos) = data {
+                let pos = player.reported_position(pos);
                 if let Some(ms) = t.position_update(pos, std::time::Instant::now()) {
                     emit(player, "positionUpdate", (ms,));
                 }
@@ -229,12 +292,12 @@ fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: PropertyData
             false
         }
         PROP_VO_CONFIGURED => {
-            t.window_visible = matches!(data, PropertyData::Flag(true));
+            t.window_visible = matches!(data, Prop::Flag(true));
             emit(player, "windowVisible", (t.window_visible,));
             true
         }
         PROP_DURATION => {
-            if let PropertyData::Double(d) = data {
+            if let Prop::Double(d) = data {
                 emit(player, "updateDuration", ((d * 1000.0) as i64,));
             }
             false
@@ -245,12 +308,6 @@ fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: PropertyData
         }
         PROP_VIDEO_DEC_PARAMS => {
             player.update_video_aspect_settings();
-            false
-        }
-        PROP_CACHE_STATE => {
-            if let PropertyData::Str(s) = data {
-                emit(player, "bufferedRangesUpdated", (super::state::cache_ranges(s),));
-            }
             false
         }
         _ => false,

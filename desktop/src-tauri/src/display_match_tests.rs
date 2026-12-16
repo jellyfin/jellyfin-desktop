@@ -101,3 +101,13 @@ fn no_suitable_mode() {
     assert_eq!(find_best_match(&modes, &other, 24.0, false), None);
     assert_eq!(find_best_match(&[], &other, 24.0, false), None);
 }
+
+#[test]
+fn current_rate_recovers_ntsc_rates_and_flags_unknown_ones() {
+    assert_eq!(current_rate(60), 60.0);
+    assert_eq!(current_rate(144), 144.0);
+    assert!((current_rate(59) - 59.94).abs() < 0.001);
+    assert!((current_rate(23) - 23.976).abs() < 0.001);
+    assert_eq!(current_rate(0), 0.0);
+    assert_eq!(current_rate(1), 0.0);
+}
