@@ -46,3 +46,9 @@ test('a song started while the last one fades out reports its position', async (
     assert.equal(player.currentTime(), 5000);
     assert.equal(player.getVolume(), 50);
 });
+
+test('turning the volume down to zero does not save full volume', () => {
+    const { player, saved } = createAudioPlayer();
+    player.setVolume(0);
+    assert.equal(saved.volume, 0.5);
+});

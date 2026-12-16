@@ -328,7 +328,7 @@ class mpvAudioPlayer {
     setVolume(val, save = true) {
         this._volume = val;
         if (save) {
-            this.saveVolume((val || 100) / 100);
+            this.saveVolume(val / 100);
             this.events.trigger(this, 'volumechange');
         }
         window.api.player.setVolume(val);
