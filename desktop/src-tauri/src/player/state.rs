@@ -65,6 +65,12 @@ pub struct StateUpdate {
 /// web client only needs the ~4 Hz an HTML5 video element gives it.
 pub const POSITION_INTERVAL: Duration = Duration::from_millis(200);
 
+/// Files may end somewhat before the length their container claims, e.g. when a
+/// subtitle track is longer than the film. Only more than both of these counts
+/// as ending early.
+const EARLY_END_SECS: f64 = 30.0;
+const EARLY_END_SHARE: f64 = 0.05;
+
 pub struct Tracker {
     pub state: State,
     pub paused: bool,
@@ -78,6 +84,9 @@ pub struct Tracker {
     video_playback_active: bool,
     last_position: f64,
     last_position_emit: Instant,
+    /// Newest position and the length of the current file, in seconds.
+    position: f64,
+    pub duration: f64,
     pub buffering_since: Instant,
 }
 
@@ -102,12 +111,16 @@ impl Tracker {
             video_playback_active: false,
             last_position: 0.0,
             last_position_emit: Instant::now(),
+            position: 0.0,
+            duration: 0.0,
             buffering_since: Instant::now(),
         }
     }
 
     pub fn start_file(&mut self) {
         self.in_playback = true;
+        self.position = 0.0;
+        self.duration = 0.0;
     }
 
     pub fn end_file(&mut self, reason: EndReason) {
@@ -122,10 +135,19 @@ impl Tracker {
         }
     }
 
+    /// mpv also reports the end of the file when it lost the connection. Returns
+    /// true if a file that ends now is far from its real end. `seek_target`
+    /// (seconds) is the last seek, whose position may not have been reported.
+    pub fn ended_early(&self, seek_target: Option<f64>) -> bool {
+        let left = self.duration - self.position.max(seek_target.unwrap_or(0.0));
+        left > EARLY_END_SECS && left > self.duration * EARLY_END_SHARE
+    }
+
     /// Decides whether a position report is due: big jumps (seeks) go through
     /// at once, small advances at most every [`POSITION_INTERVAL`]. Returns the
     /// position in milliseconds to report.
     pub fn position_update(&mut self, pos: f64, now: Instant) -> Option<u64> {
+        self.position = pos;
         let delta = (pos - self.last_position).abs();
         let jumped = delta > 1.0;
         let due = now.duration_since(self.last_position_emit) >= POSITION_INTERVAL;

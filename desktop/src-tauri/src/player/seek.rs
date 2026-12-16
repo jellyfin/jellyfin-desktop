@@ -35,11 +35,13 @@ enum Phase {
 #[derive(Debug, Default)]
 pub struct SeekGate {
     phase: Phase,
+    last_target: Option<i64>,
 }
 
 impl SeekGate {
     /// A new seek request; returns how to send it to mpv.
     pub fn request(&mut self, target_ms: i64) -> Precision {
+        self.last_target = Some(target_ms);
         if matches!(self.phase, Phase::Idle) {
             self.phase = Phase::Single;
             Precision::Exact
@@ -63,7 +65,12 @@ impl SeekGate {
 
     /// The seek was rejected, or the file changed: nothing is due any more.
     pub fn reset(&mut self) {
-        self.phase = Phase::Idle;
+        *self = Self::default();
+    }
+
+    /// Where the last seek in the current file went (ms).
+    pub fn last_target(&self) -> Option<i64> {
+        self.last_target
     }
 
     /// The position (seconds) to report to the UI for mpv's `actual` one.

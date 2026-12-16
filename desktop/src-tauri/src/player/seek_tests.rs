@@ -27,6 +27,19 @@ fn scrubbing_previews_then_ends_on_the_exact_newest_target() {
 }
 
 #[test]
+fn the_last_target_is_kept_until_the_file_changes() {
+    let mut g = SeekGate::default();
+    assert_eq!(g.last_target(), None);
+    g.request(5000);
+    g.request(7000);
+    g.restarted();
+    g.restarted();
+    assert_eq!(g.last_target(), Some(7000));
+    g.reset();
+    assert_eq!(g.last_target(), None);
+}
+
+#[test]
 fn restart_without_a_seek_and_reset_leave_nothing_due() {
     let mut g = SeekGate::default();
     assert_eq!(g.restarted(), None);

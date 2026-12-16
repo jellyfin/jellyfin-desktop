@@ -38,6 +38,7 @@ pub struct Playback {
     pub current_audio_stream: Value,
     pub current_subtitle_stream: Value,
     pub media_frame_rate: f64,
+    pub is_music: bool,
     pub web_playlist: Value,
     pub current_web_playlist_item_id: String,
     pub passthrough_codecs: Vec<String>,
@@ -231,6 +232,7 @@ impl Player {
         {
             let mut pb = self.playback.lock();
             pb.media_frame_rate = metadata.get("frameRate").and_then(Value::as_f64).unwrap_or(0.0);
+            pb.is_music = metadata.get("type").and_then(Value::as_str) == Some("music");
             pb.current_audio_stream = audio;
             pb.current_subtitle_stream = subtitle;
         }
@@ -285,6 +287,10 @@ impl Player {
             warn!("mpv seek to {secs} failed: {e}");
         }
         result.is_ok()
+    }
+    /// Seconds.
+    fn last_seek_target(&self) -> Option<f64> {
+        self.seek.lock().last_target().map(|ms| ms as f64 / 1000.0)
     }
     fn reported_position(&self, actual: f64) -> f64 {
         self.seek.lock().reported_position(actual)
