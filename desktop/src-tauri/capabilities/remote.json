@@ -6,12 +6,7 @@
     "main"
   ],
   "remote": {
-    "urls": [
-      "http://*:*/*",
-      "https://*:*/*",
-      "http://*/*",
-      "https://*/*"
-    ]
+    "urls": ["http{s}?://*:*/*"]
   },
   "permissions": [
     "allow-player-load",
