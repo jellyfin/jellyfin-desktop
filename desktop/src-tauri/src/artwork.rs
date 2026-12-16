@@ -32,13 +32,23 @@ fn client(ignore_ssl_errors: bool) -> Option<&'static reqwest::Client> {
         .as_ref()
 }
 
+/// Shown for items without artwork: souvlaki cannot remove a cover, so the one
+/// of the previous item would stay.
+fn app_icon() -> Option<String> {
+    let path = cache_dir().join("app-icon.png");
+    if !path.exists() {
+        std::fs::write(&path, include_bytes!("../icons/icon.png")).ok()?;
+    }
+    Some(crate::urls::file_url(&path))
+}
+
 /// Fetches the artwork in the background, then updates the media controls.
 pub fn request(app: AppHandle, item: Value, stream_url: String, base_url: String) {
     // A slow download must not replace the details of an item started later.
     static NEWEST: AtomicU64 = AtomicU64::new(0);
     let number = NEWEST.fetch_add(1, Ordering::SeqCst) + 1;
     let Some((url, file_name)) = crate::urls::artwork_image(&item, &stream_url, &base_url) else {
-        crate::media_keys::set_metadata(&app, &item, None);
+        crate::media_keys::set_metadata(&app, &item, app_icon());
         return;
     };
 
@@ -62,7 +72,7 @@ pub fn request(app: AppHandle, item: Value, stream_url: String, base_url: String
         if NEWEST.load(Ordering::SeqCst) != number {
             return;
         }
-        let cover = if path.exists() { Some(crate::urls::file_url(&path)) } else { None };
+        let cover = if path.exists() { Some(crate::urls::file_url(&path)) } else { app_icon() };
         crate::media_keys::set_metadata(&app, &item, cover);
     });
 }
