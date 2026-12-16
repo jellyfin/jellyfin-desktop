@@ -37,6 +37,19 @@ pub enum EndReason {
     Error,
 }
 
+impl EndReason {
+    /// `None` for a playlist that mpv replaced with its entries: it goes on
+    /// with the first of those, so nothing has ended for the web client.
+    pub fn from_mpv(reason: libmpv2_sys::mpv_end_file_reason) -> Option<Self> {
+        match reason {
+            libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT => None,
+            libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => Some(Self::Error),
+            libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP => Some(Self::Stop),
+            _ => Some(Self::Eof),
+        }
+    }
+}
+
 /// What changed after re-evaluating the state.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct StateUpdate {
@@ -102,7 +115,7 @@ impl Tracker {
         self.playback_canceled = false;
         self.playback_error.clear();
         match reason {
-            // The error string is not exposed by libmpv2's event; use a generic message.
+            // The caller may replace this with mpv's own message.
             EndReason::Error => self.playback_error = "playback error".into(),
             EndReason::Stop => self.playback_canceled = true,
             EndReason::Eof => {}
