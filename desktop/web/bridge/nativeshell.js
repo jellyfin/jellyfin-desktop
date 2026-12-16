@@ -228,6 +228,15 @@ if (sectionsFromStorage) {
     jmpInfo.sections = JSON.parse(sectionsFromStorage);
 }
 
+// Native echoes every settings change back, so the same data is often saved
+// twice in a row. Reading is cheap; only write when something changed.
+const saveToSession = (key, value) => {
+    const json = JSON.stringify(value);
+    if (window.sessionStorage.getItem(key) !== json) {
+        window.sessionStorage.setItem(key, json);
+    }
+};
+
 let rawSettings = {};
 Object.assign(rawSettings, jmpInfo.settings);
 const settingsFromStorage = window.sessionStorage.getItem('settings');
@@ -249,7 +258,7 @@ window.initCompleted = new Promise(async (resolve) => {
     const settingUpdate = (section, key) => (
         (data) => new Promise(resolve => {
             rawSettings[section][key] = data;
-            window.sessionStorage.setItem("settings", JSON.stringify(rawSettings));
+            saveToSession("settings", rawSettings);
             window.api.settings.setValue(section, key, data, resolve);
         })
     );
@@ -277,7 +286,7 @@ window.initCompleted = new Promise(async (resolve) => {
             }
 
             // Settings will be outdated if page reloads, so save them to session storage
-            window.sessionStorage.setItem("settings", JSON.stringify(rawSettings));
+            saveToSession("settings", rawSettings);
         }
     );
     window.api.settings.groupUpdate.connect(
@@ -292,17 +301,19 @@ window.initCompleted = new Promise(async (resolve) => {
             }
 
             // Settings will be outdated if page reloads, so save them to session storage
-            window.sessionStorage.setItem("settingsDescriptions", JSON.stringify(jmpInfo.settingsDescriptions));
+            saveToSession("settingsDescriptions", jmpInfo.settingsDescriptions);
         }
     );
 
-    // Sync cursor visibility with jellyfin-web's mouse idle state
-    const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-            if (mutation.attributeName === 'class') {
-                const isIdle = document.body.classList.contains('mouseIdle');
-                window.api.window.setCursorVisibility(!isIdle);
-            }
+    // Sync cursor visibility with jellyfin-web's mouse idle state. Other body
+    // classes change often, so only tell native when the idle state did. It
+    // starts out unknown: the cursor may still be hidden by the previous page.
+    let lastIdle;
+    const observer = new MutationObserver(() => {
+        const isIdle = document.body.classList.contains('mouseIdle');
+        if (isIdle !== lastIdle) {
+            lastIdle = isIdle;
+            window.api.window.setCursorVisibility(!isIdle);
         }
     });
     observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -382,7 +393,7 @@ async function showSettingsModal() {
     modalContainer.style.backgroundColor = "rgba(0,0,0,0.5)";
     modalContainer.addEventListener("click", e => {
         if (e.target == modalContainer) {
-            modalContainer.remove();
+            closeModal();
         }
     });
     document.body.appendChild(modalContainer);
@@ -526,6 +537,16 @@ async function showSettingsModal() {
     jmpInfo.settingsDescriptionsUpdate.push(onSectionUpdate);
     jmpInfo.settingsUpdate.push(onSectionUpdate);
 
+    // Release everything this modal registered, otherwise each closed modal
+    // stays in memory and is rebuilt on every later settings change.
+    function closeModal() {
+        modalContainer.remove();
+        style.remove();
+        for (const key of ["settingsDescriptionsUpdate", "settingsUpdate"]) {
+            jmpInfo[key] = jmpInfo[key].filter((handler) => handler !== onSectionUpdate);
+        }
+    }
+
     if (jmpInfo.settings.main.userWebClient) {
         const group = document.createElement("fieldset");
         group.className = "editItemMetadataForm editMetadataForm dialog-content-centered";
@@ -565,9 +586,7 @@ async function showSettingsModal() {
     const close = document.createElement("button");
     close.className = "raised button-cancel block btnCancel formDialogFooterItem emby-button";
     close.textContent = "Close"
-    close.addEventListener("click", () => {
-        modalContainer.remove();
-    });
+    close.addEventListener("click", closeModal);
     closeContainer.appendChild(close);
 }
 

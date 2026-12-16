@@ -2,7 +2,11 @@
 // EventFilter): F11 fullscreen, Ctrl+Q quit, Ctrl+0 reset zoom, and the mouse
 // back/forward buttons for history navigation.
 (function () {
-    const invoke = (cmd, args) => window.api && window.__TAURI__ && window.__TAURI__.core.invoke(cmd, args || {});
+    const invoke = (cmd, args) => {
+        if (!window.api || !window.__TAURI__) return;
+        window.__TAURI__.core.invoke(cmd, args || {})
+            .catch((e) => console.error('[hostKeys] ' + cmd + ' failed:', e));
+    };
 
     window.addEventListener('keydown', (e) => {
         if (e.key === 'F11') {

@@ -236,6 +236,42 @@
             this.onDuration = (duration) => {
                 this._duration = duration;
             };
+
+            /**
+             * @private
+             * Show the loading indicator while mpv is seeking or waiting
+             * for data, so a held frame doesn't look like a hang.
+             */
+            this.onBuffering = () => {
+                if (this._started) {
+                    this.loading.show();
+                    this.onWaiting();
+                }
+            };
+
+            /**
+             * @private
+             * Every player signal this plugin listens to. createMediaElement
+             * connects exactly this list and destroy disconnects it, so
+             * nothing accumulates from one playback to the next.
+             */
+            this._signalHandlers = [
+                ['playing', this.onPlaying],
+                ['positionUpdate', this.onTimeUpdate],
+                ['finished', this.onEnded],
+                ['updateDuration', this.onDuration],
+                ['error', this.onError],
+                ['paused', this.onPause],
+                ['bufferedRangesUpdated', this.onBufferedRangesUpdated],
+                ['buffering', this.onBuffering],
+                ['canceled', () => console.log('[MPV Signal] canceled')],
+                ['stopped', () => console.log('[MPV Signal] stopped')],
+                ['stateChanged', (newState, oldState) => console.log(`[MPV Signal] stateChanged: ${oldState} -> ${newState}`)],
+                ['videoPlaybackActive', (active) => console.log(`[MPV Signal] videoPlaybackActive: ${active}`)],
+                ['windowVisible', (visible) => console.log(`[MPV Signal] windowVisible: ${visible}`)],
+                ['onVideoRecangleChanged', () => console.log('[MPV Signal] onVideoRecangleChanged')],
+                ['onMetaData', (meta) => console.log(`[MPV Signal] onMetaData: ${JSON.stringify(meta)}`)]
+            ];
         }
 
         currentSrc() {
@@ -495,14 +531,10 @@
             const player = window.api.player;
             this._hasConnection = false;
             this._bufferedRanges = [];
-            player.playing.disconnect(this.onPlaying);
-            player.positionUpdate.disconnect(this.onTimeUpdate);
-            player.finished.disconnect(this.onEnded);
             this._duration = undefined;
-            player.updateDuration.disconnect(this.onDuration);
-            player.error.disconnect(this.onError);
-            player.paused.disconnect(this.onPause);
-            player.bufferedRangesUpdated.disconnect(this.onBufferedRangesUpdated);
+            for (const [signal, handler] of this._signalHandlers) {
+                player[signal].disconnect(handler);
+            }
         }
 
         /**
@@ -544,29 +576,9 @@
                 const player = window.api.player;
                 if (!this._hasConnection) {
                     this._hasConnection = true;
-                    player.playing.connect(this.onPlaying);
-                    player.positionUpdate.connect(this.onTimeUpdate);
-                    player.finished.connect(this.onEnded);
-                    player.updateDuration.connect(this.onDuration);
-                    player.error.connect(this.onError);
-                    player.paused.connect(this.onPause);
-                    player.bufferedRangesUpdated.connect(this.onBufferedRangesUpdated);
-
-                    // Show the loading indicator while mpv is seeking or waiting
-                    // for data, so a held frame doesn't look like a hang.
-                    player.buffering.connect((percent) => {
-                        if (this._started) {
-                            this.loading.show();
-                            this.onWaiting();
-                        }
-                    });
-                    player.canceled.connect(() => console.log('[MPV Signal] canceled'));
-                    player.stopped.connect(() => console.log('[MPV Signal] stopped'));
-                    player.stateChanged.connect((newState, oldState) => console.log(`[MPV Signal] stateChanged: ${oldState} -> ${newState}`));
-                    player.videoPlaybackActive.connect((active) => console.log(`[MPV Signal] videoPlaybackActive: ${active}`));
-                    player.windowVisible.connect((visible) => console.log(`[MPV Signal] windowVisible: ${visible}`));
-                    player.onVideoRecangleChanged.connect(() => console.log('[MPV Signal] onVideoRecangleChanged'));
-                    player.onMetaData.connect((meta) => console.log(`[MPV Signal] onMetaData: ${JSON.stringify(meta)}`));
+                    for (const [signal, handler] of this._signalHandlers) {
+                        player[signal].connect(handler);
+                    }
                 }
 
                 if (options.fullscreen) {

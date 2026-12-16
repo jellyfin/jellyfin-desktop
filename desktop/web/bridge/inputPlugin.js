@@ -13,20 +13,42 @@ const remap = {
     "enter": "select",
 }
 
+// Windows extrapolates the position between reports, so one per second is
+// enough while playing normally. Slightly under 1000 so that timer jitter
+// doesn't push a report to the next tick.
+const POSITION_REPORT_MS = 950;
+// How far (ms) playback may run ahead of the clock before it counts as a jump.
+const JUMP_TOLERANCE_MS = 500;
+
 class inputPlugin {
     constructor({ inputManager, playbackManager }) {
         this.name = 'Input Plugin';
         this.type = 'input';
         this.id = 'inputPlugin';
 
-        this.durationCheckInterval = null;
-        this.positionUpdateInterval = null;
+        this.progressInterval = null;
         this.attachedPlayer = null;
+        this.destroyed = false;
+        // Undo functions for everything registered on the current player, and
+        // for everything registered for the lifetime of the plugin. Events.off
+        // only removes the exact function it is given, so each one is kept.
+        this.playerCleanups = [];
+        this.cleanups = [];
+
+        const connect = (signal, handler) => {
+            signal.connect(handler);
+            this.cleanups.push(() => signal.disconnect(handler));
+        };
+        const listen = (cleanups, target, name, handler) => {
+            window.Events.on(target, name, handler);
+            cleanups.push(() => window.Events.off(target, name, handler));
+        };
 
         (async () => {
             const api = await window.apiPromise;
+            if (this.destroyed) return;
 
-            api.input.hostInput.connect((actions) => {
+            connect(api.input.hostInput, (actions) => {
                 actions.forEach(action => {
                     if (action === 'shuffle') {
                         playbackManager.setQueueShuffleMode('Shuffle');
@@ -83,12 +105,70 @@ class inputPlugin {
                 }
             };
 
-            let globalListenersAttached = false;
-            let lastReportedPosition = 0;
+            // Progress reporting. Positions are in milliseconds.
+            let paused = false;
+            let lastDuration = 0;
+            let lastPosition = 0; // last position seen, reported or not
+            let lastSeenAt = 0;   // when lastPosition last changed
+            let lastReportedAt = 0;
 
-            if (!globalListenersAttached) {
+            const seePosition = (positionMs) => {
+                if (positionMs === lastPosition) return;
+                lastPosition = positionMs;
+                lastSeenAt = performance.now();
+            };
+
+            const reportPosition = (positionMs) => {
+                seePosition(positionMs);
+                lastReportedAt = performance.now();
+                api.player.notifyPosition(Math.floor(positionMs));
+            };
+
+            const reportCurrentPosition = () => {
+                const positionMs = playbackManager.currentTime();
+                if (positionMs !== undefined && positionMs !== null) {
+                    reportPosition(positionMs);
+                }
+            };
+
+            const checkDuration = () => {
+                const duration = playbackManager.duration();
+                if (duration && duration !== lastDuration) {
+                    lastDuration = duration;
+                    api.player.notifyDurationChange(Math.floor(duration / 10000));
+                }
+            };
+
+            // Reports jumps at once and steady progress about once a second.
+            const checkPosition = (player) => {
+                const positionMs = playbackManager.currentTime();
+                if (positionMs === undefined || positionMs === null) return;
+
+                const now = performance.now();
+                const moved = positionMs - lastPosition;
+                if (lastPosition > 0 && Math.abs(moved) > 2000) {
+                    // Player-initiated seek - set rate to 0 during buffering
+                    api.player.notifyRateChange(0.0);
+                    api.player.notifySeek(Math.floor(positionMs));
+                    // notifySeek alone doesn't move the Windows media controls
+                    reportPosition(positionMs);
+                    return;
+                }
+
+                const rate = Number(player.getPlaybackRate?.()) || 1;
+                const jumped = moved < -100
+                    || moved > (now - lastSeenAt) * rate + JUMP_TOLERANCE_MS
+                    || (paused && moved > 100);
+                if (jumped || (!paused && now - lastReportedAt >= POSITION_REPORT_MS)) {
+                    reportPosition(positionMs);
+                } else {
+                    seePosition(positionMs);
+                }
+            };
+
+            const onSettingsUpdate = (() => {
                 let lastFullscreenState = window.jmpInfo.settings.main.fullscreen;
-                window.jmpInfo.settingsUpdate.push(function(section) {
+                return (section) => {
                     if (section === 'main') {
                         const currentFullscreenState = window.jmpInfo.settings.main.fullscreen;
                         if (currentFullscreenState !== lastFullscreenState) {
@@ -99,257 +179,166 @@ class inputPlugin {
                             }
                         }
                     }
-                });
+                };
+            })();
+            window.jmpInfo.settingsUpdate.push(onSettingsUpdate);
+            this.cleanups.push(() => {
+                window.jmpInfo.settingsUpdate = window.jmpInfo.settingsUpdate.filter((fn) => fn !== onSettingsUpdate);
+            });
 
-                if (window.api && window.api.player) {
-                    window.api.player.playbackRateChanged.connect(function(rate) {
-                        const currentPlayer = playbackManager._currentPlayer;
+            connect(api.player.playbackRateChanged, (rate) => {
+                const currentPlayer = playbackManager._currentPlayer;
 
-                        if (currentPlayer && currentPlayer._playRate !== undefined) {
-                            currentPlayer._playRate = rate;
-                        }
-
-                        if (window.Events && currentPlayer) {
-                            window.Events.trigger(currentPlayer, 'ratechange');
-                        }
-                    });
-                } else {
-                    console.log('SystemMedia: Cannot attach playbackRateChanged listener - api:', !!window.api, 'player:', !!window.api?.player);
+                if (currentPlayer && currentPlayer._playRate !== undefined) {
+                    currentPlayer._playRate = rate;
                 }
 
-                if (window.api && window.api.input) {
-                    window.api.input.volumeChanged.connect(function(volume) {
-                        const currentPlayer = playbackManager._currentPlayer;
-                        if (currentPlayer && typeof currentPlayer.setVolume === 'function') {
-                            currentPlayer.setVolume(volume);
-                        }
-                    });
+                if (window.Events && currentPlayer) {
+                    window.Events.trigger(currentPlayer, 'ratechange');
+                }
+            });
 
-                    window.api.input.rateChanged.connect(function(rate) {
-                        const currentPlayer = playbackManager._currentPlayer;
-                        if (currentPlayer && typeof currentPlayer.setPlaybackRate === 'function') {
-                            currentPlayer.setPlaybackRate(rate);
-                        }
-                    });
+            connect(api.input.volumeChanged, (volume) => {
+                const currentPlayer = playbackManager._currentPlayer;
+                if (currentPlayer && typeof currentPlayer.setVolume === 'function') {
+                    currentPlayer.setVolume(volume);
+                }
+            });
 
-                    // WORKAROUND: MPRIS spec has no "Buffering" playback state
-                    // During seek buffering, we set Rate to 0.0 to stop MPRIS clients from
-                    // auto-incrementing position. Once buffering completes, we restore Rate to 1.0.
+            connect(api.input.rateChanged, (rate) => {
+                const currentPlayer = playbackManager._currentPlayer;
+                if (currentPlayer && typeof currentPlayer.setPlaybackRate === 'function') {
+                    currentPlayer.setPlaybackRate(rate);
+                }
+            });
 
-                    window.api.input.positionSeek.connect(function(positionMs) {
-                        const currentPlayer = playbackManager._currentPlayer;
-                        if (currentPlayer) {
-                            const duration = playbackManager.duration();
-                            if (duration) {
-                                const percent = (positionMs * 10000) / duration * 100;
-                                playbackManager.seekPercent(percent, currentPlayer);
-                            }
-                        }
-
-                        api.player.notifyPosition(Math.floor(positionMs));
-                        lastReportedPosition = positionMs;
-
-                        api.player.notifyRateChange(0.0);
-                    });
+            // WORKAROUND: MPRIS spec has no "Buffering" playback state
+            // During seek buffering, we set Rate to 0.0 to stop MPRIS clients from
+            // auto-incrementing position. Once buffering completes, we restore Rate to 1.0.
+            connect(api.input.positionSeek, (positionMs) => {
+                const currentPlayer = playbackManager._currentPlayer;
+                if (currentPlayer) {
+                    const duration = playbackManager.duration();
+                    if (duration) {
+                        const percent = (positionMs * 10000) / duration * 100;
+                        playbackManager.seekPercent(percent, currentPlayer);
+                    }
                 }
 
-                window.Events.on(playbackManager, 'playlistitemremove', updateQueueState);
-                window.Events.on(playbackManager, 'playlistitemadd', updateQueueState);
-                window.Events.on(playbackManager, 'playlistitemchange', updateQueueState);
+                reportPosition(positionMs);
+                api.player.notifyRateChange(0.0);
+            });
 
-                window.Events.on(playbackManager, 'playbackstop', function(e, playbackStopInfo) {
-                    updateQueueState();
+            listen(this.cleanups, playbackManager, 'playlistitemremove', updateQueueState);
+            listen(this.cleanups, playbackManager, 'playlistitemadd', updateQueueState);
+            listen(this.cleanups, playbackManager, 'playlistitemchange', updateQueueState);
 
-                    const isNavigating = !!(playbackStopInfo && playbackStopInfo.nextMediaType);
-                    api.player.notifyPlaybackStop(isNavigating);
-                });
+            // playbackManager always emits this, while the player itself gets
+            // no 'playbackstop' when another item replaces the current one.
+            listen(this.cleanups, playbackManager, 'playbackstop', (e, playbackStopInfo) => {
+                this.stopProgress();
+                paused = false;
+                lastPosition = 0;
 
-                globalListenersAttached = true;
-            }
+                updateQueueState();
 
-            window.Events.on(playbackManager, 'playbackstart', (e, player) => {
+                const isNavigating = !!(playbackStopInfo && playbackStopInfo.nextMediaType);
+                api.player.notifyPlaybackStop(isNavigating);
+            });
+
+            listen(this.cleanups, playbackManager, 'playbackstart', (e, player) => {
                 if (!player) return;
+
+                lastDuration = 0;
 
                 const state = playbackManager.getPlayerState();
                 if (state && state.NowPlayingItem) {
                     api.player.notifyMetadata(state.NowPlayingItem);
 
-                    const initialPos = playbackManager.currentTime();
-                    if (initialPos !== undefined && initialPos !== null) {
-                        api.player.notifyPosition(Math.floor(initialPos));
-                        lastReportedPosition = initialPos;
-                    }
+                    reportCurrentPosition();
 
-                    if (player && typeof player.getVolume === 'function') {
-                        const volume = player.getVolume();
-                        api.player.notifyVolumeChange(volume / 100.0);
+                    if (typeof player.getVolume === 'function') {
+                        api.player.notifyVolumeChange(player.getVolume() / 100.0);
                     }
                 }
 
-                let lastDuration = 0;
-                const checkDuration = function() {
-                    const duration = playbackManager.duration();
-                    if (duration && duration !== lastDuration) {
-                        lastDuration = duration;
-                        const durationMs = Math.floor(duration / 10000);
-                        api.player.notifyDurationChange(durationMs);
-                    }
-                };
+                if (player === this.attachedPlayer) return;
 
-                if (player !== this.attachedPlayer) {
-                    if (this.attachedPlayer) {
-                        window.Events.off(this.attachedPlayer, 'shufflequeuemodechange');
-                        window.Events.off(this.attachedPlayer, 'repeatmodechange');
-                        window.Events.off(this.attachedPlayer, 'playing');
-                        window.Events.off(this.attachedPlayer, 'pause');
-                        window.Events.off(this.attachedPlayer, 'playbackstop');
-                        window.Events.off(this.attachedPlayer, 'volumechange');
-                        window.Events.off(this.attachedPlayer, 'ratechange');
-                        window.Events.off(this.attachedPlayer, 'timeupdate');
-                    }
+                this.detachPlayer();
+                this.attachedPlayer = player;
+                const onPlayer = (name, handler) => listen(this.playerCleanups, player, name, handler);
 
-                    this.attachedPlayer = player;
-
-                    window.Events.on(player, 'shufflequeuemodechange', () => {
-                    const mode = playbackManager.getQueueShuffleMode();
-                    const enabled = (mode === 'Shuffle');
-                    api.player.notifyShuffleChange(enabled);
+                onPlayer('shufflequeuemodechange', () => {
+                    api.player.notifyShuffleChange(playbackManager.getQueueShuffleMode() === 'Shuffle');
                 });
 
-                window.Events.on(player, 'repeatmodechange', () => {
-                    const mode = playbackManager.getRepeatMode();
-                    api.player.notifyRepeatChange(mode);
+                onPlayer('repeatmodechange', () => {
+                    api.player.notifyRepeatChange(playbackManager.getRepeatMode());
                 });
 
-                window.Events.on(player, 'playing', () => {
+                onPlayer('playing', () => {
+                    paused = false;
                     api.player.notifyPlaybackState('Playing');
 
                     updateQueueState();
 
                     api.player.notifyRateChange(1.0);
 
-                    if (this.durationCheckInterval) {
-                        clearInterval(this.durationCheckInterval);
-                    }
                     checkDuration();
-                    this.durationCheckInterval = setInterval(checkDuration, 1000);
+                    reportCurrentPosition();
+                    lastSeenAt = performance.now();
 
-                    const initialPos = playbackManager.currentTime();
-                    if (initialPos !== undefined && initialPos !== null) {
-                        api.player.notifyPosition(Math.floor(initialPos));
-                    }
-
-                    if (this.positionUpdateInterval) {
-                        clearInterval(this.positionUpdateInterval);
-                    }
-                    this.positionUpdateInterval = setInterval(() => {
-                        const positionMs = playbackManager.currentTime();
-                        if (positionMs !== undefined && positionMs !== null) {
-                            const positionDiff = Math.abs(positionMs - lastReportedPosition);
-                            if (lastReportedPosition > 0 && positionDiff > 2000) {
-                                api.player.notifyRateChange(0.0);
-                                api.player.notifySeek(Math.floor(positionMs));
-                            } else {
-                                api.player.notifyPosition(Math.floor(positionMs));
-                            }
-                            lastReportedPosition = positionMs;
-                        }
-                    }, 500);
+                    // timeupdate drives the position while playback advances;
+                    // the timer also covers stalls, when it stops coming.
+                    this.stopProgress();
+                    this.progressInterval = setInterval(() => {
+                        checkDuration();
+                        checkPosition(player);
+                    }, 1000);
                 });
 
-                window.Events.on(player, 'pause', () => {
+                onPlayer('pause', () => {
+                    paused = true;
+                    this.stopProgress();
                     api.player.notifyPlaybackState('Paused');
                     api.player.notifyRateChange(0.0);
+                    reportCurrentPosition();
+                });
 
-                    if (this.durationCheckInterval) {
-                        clearInterval(this.durationCheckInterval);
-                        this.durationCheckInterval = null;
-                    }
-
-                    const currentPos = playbackManager.currentTime();
-                    if (currentPos !== undefined && currentPos !== null) {
-                        lastReportedPosition = currentPos;
+                onPlayer('volumechange', () => {
+                    if (typeof player.getVolume === 'function') {
+                        api.player.notifyVolumeChange(player.getVolume() / 100.0);
                     }
                 });
 
-                window.Events.on(player, 'playbackstop', () => {
-                    if (this.durationCheckInterval) {
-                        clearInterval(this.durationCheckInterval);
-                        this.durationCheckInterval = null;
+                onPlayer('ratechange', () => {
+                    if (typeof player.getPlaybackRate === 'function') {
+                        api.player.notifyRateChange(player.getPlaybackRate());
                     }
-
-                    if (this.positionUpdateInterval) {
-                        clearInterval(this.positionUpdateInterval);
-                        this.positionUpdateInterval = null;
-                    }
-
-                    lastDuration = 0;
-                    lastReportedPosition = 0;
                 });
 
-                    window.Events.on(player, 'volumechange', () => {
-                        if (player && typeof player.getVolume === 'function') {
-                            const volume = player.getVolume();
-                            api.player.notifyVolumeChange(volume / 100.0);
-                        }
-                    });
-
-                    window.Events.on(player, 'ratechange', () => {
-                        if (player && typeof player.getPlaybackRate === 'function') {
-                            const rate = player.getPlaybackRate();
-                            api.player.notifyRateChange(rate);
-                        }
-                    });
-
-                    window.Events.on(player, 'timeupdate', () => {
-                        const positionMs = playbackManager.currentTime();
-                        if (positionMs !== undefined && positionMs !== null) {
-                            const positionDiff = Math.abs(positionMs - lastReportedPosition);
-                            if (lastReportedPosition > 0 && positionDiff > 2000) {
-                                // Player-initiated seek - set rate to 0 during buffering
-                                api.player.notifyRateChange(0.0);
-                                api.player.notifySeek(Math.floor(positionMs));
-                            } else if (positionDiff > 100) {
-                                api.player.notifyPosition(Math.floor(positionMs));
-                            }
-                            lastReportedPosition = positionMs;
-                        }
-                    });
-                }
+                onPlayer('timeupdate', () => checkPosition(player));
             });
 
             api.system.hello("jmpInputPlugin");
         })();
     }
 
+    stopProgress() {
+        clearInterval(this.progressInterval);
+        this.progressInterval = null;
+    }
+
+    detachPlayer() {
+        this.stopProgress();
+        this.playerCleanups.splice(0).forEach((undo) => undo());
+        this.attachedPlayer = null;
+    }
+
     destroy() {
-        if (this.durationCheckInterval) {
-            clearInterval(this.durationCheckInterval);
-            this.durationCheckInterval = null;
-        }
-
-        if (this.positionUpdateInterval) {
-            clearInterval(this.positionUpdateInterval);
-            this.positionUpdateInterval = null;
-        }
-
-        if (this.attachedPlayer) {
-            window.Events.off(this.attachedPlayer, 'shufflequeuemodechange');
-            window.Events.off(this.attachedPlayer, 'repeatmodechange');
-            window.Events.off(this.attachedPlayer, 'playing');
-            window.Events.off(this.attachedPlayer, 'pause');
-            window.Events.off(this.attachedPlayer, 'playbackstop');
-            window.Events.off(this.attachedPlayer, 'volumechange');
-            window.Events.off(this.attachedPlayer, 'timeupdate');
-            this.attachedPlayer = null;
-        }
-
-        if (window.playbackManager) {
-            window.Events.off(window.playbackManager, 'playlistitemremove');
-            window.Events.off(window.playbackManager, 'playlistitemadd');
-            window.Events.off(window.playbackManager, 'playlistitemchange');
-            window.Events.off(window.playbackManager, 'playbackstop');
-        }
+        this.destroyed = true;
+        this.detachPlayer();
+        this.cleanups.splice(0).forEach((undo) => undo());
 
         console.log('SystemMedia: inputPlugin destroyed and cleaned up');
     }

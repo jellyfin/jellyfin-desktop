@@ -49,6 +49,9 @@
             params.forEach((name, i) => { if (i < args.length) payload[name] = args[i]; });
             const p = invoke(command, payload);
             if (callback) p.then(callback, (e) => { console.error('[api] ' + command + ' failed:', e); callback(undefined); });
+            // Most callers fire and forget, so log failures here. Callers that
+            // await the returned promise still see the rejection.
+            else p.catch((e) => console.error('[api] ' + command + ' failed:', e));
             return p;
         };
     }
