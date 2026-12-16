@@ -84,3 +84,82 @@ fn probe_reports_unreachable_servers() {
     // resolve_url falls back to the input when the HEAD fails
     assert_eq!(block_on(resolve_url(&client, "http://127.0.0.1:1/x")), "http://127.0.0.1:1/x");
 }
+
+#[test]
+fn saved_server_is_normalized_like_the_connect_page() {
+    assert_eq!(auto_connect_url(" https://media.example.com// ").as_deref(), Some("https://media.example.com"));
+    assert_eq!(auto_connect_url("HTTP://nas:8096/web/").as_deref(), Some("HTTP://nas:8096/web"));
+    // No scheme: the page decides between http and https.
+    assert_eq!(auto_connect_url("media.example.com"), None);
+    assert_eq!(auto_connect_url(""), None);
+}
+
+const OK_BODY: &str = r#"{"Id":"srv"}"#;
+
+/// Waits until the probe has finished, so tests can tell "done" from "running".
+fn wait_finished(probe: &EarlyProbe) {
+    for _ in 0..500 {
+        if probe.task.inner().is_finished() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("early probe did not finish");
+}
+
+fn outcome(probe: EarlyProbe, url: &str, ignore_ssl: bool, max_age: Duration) -> Option<Result<String, String>> {
+    tauri::async_runtime::block_on(probe.outcome_for(url, ignore_ssl, max_age))
+}
+
+#[test]
+fn early_probe_success_is_reused_while_fresh() {
+    let base = serve(vec![("HEAD", OK_BODY), ("GET", OK_BODY)]);
+    let probe = EarlyProbe::start(base.clone(), false);
+    wait_finished(&probe);
+    let resolved = outcome(probe, &base, false, EARLY_PROBE_MAX_AGE).unwrap().unwrap();
+    assert_eq!(resolved.trim_end_matches('/'), base);
+
+    let base = serve(vec![("HEAD", OK_BODY), ("GET", OK_BODY)]);
+    let probe = EarlyProbe::start(base.clone(), false);
+    wait_finished(&probe);
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(outcome(probe, &base, false, Duration::ZERO), None);
+}
+
+#[test]
+fn early_probe_is_ignored_for_another_server_or_tls_setting() {
+    for (url_matches, ignore_ssl) in [(false, false), (true, true)] {
+        let base = serve(vec![("HEAD", OK_BODY), ("GET", OK_BODY)]);
+        let probe = EarlyProbe::start(base.clone(), false);
+        let url = if url_matches { base } else { "http://other.invalid".to_string() };
+        assert_eq!(outcome(probe, &url, ignore_ssl, EARLY_PROBE_MAX_AGE), None);
+    }
+}
+
+#[test]
+fn early_probe_failure_counts_only_when_it_was_still_running() {
+    // Accepts connections but holds them until told to go on.
+    let held = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _ = rx.recv();
+            drop(listener);
+        });
+        (url, tx)
+    };
+    let (url, release) = held();
+    let probe = EarlyProbe::start(url.clone(), false);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(release);
+    });
+    assert!(matches!(outcome(probe, &url, false, EARLY_PROBE_MAX_AGE), Some(Err(_))));
+
+    let (url, release) = held();
+    let probe = EarlyProbe::start(url.clone(), false);
+    drop(release);
+    wait_finished(&probe);
+    assert_eq!(outcome(probe, &url, false, EARLY_PROBE_MAX_AGE), None);
+}

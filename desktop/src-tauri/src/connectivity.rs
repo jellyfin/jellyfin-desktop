@@ -3,15 +3,24 @@
 //! loop and the Tauri events around it live in `system.rs`.
 
 use serde_json::Value;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tauri::async_runtime::JoinHandle;
 use tracing::warn;
 
 pub const CONNECTIVITY_RETRY_INTERVAL_MS: u64 = 5000;
 pub const CONNECTIVITY_TIMEOUT_MS: u64 = 10000;
+/// How long the result of the launch-time probe may be reused.
+pub const EARLY_PROBE_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// "JellyfinDesktop/<version> (Windows; x86_64) Chrome/<major>.0.0.0"
+///
+/// Resolved once: asking for the WebView2 version goes through the registry.
 pub fn user_agent() -> String {
-    user_agent_for(tauri::webview_version().ok().as_deref())
+    static USER_AGENT: OnceLock<String> = OnceLock::new();
+    USER_AGENT
+        .get_or_init(|| user_agent_for(tauri::webview_version().ok().as_deref()))
+        .clone()
 }
 
 pub fn user_agent_for(webview_version: Option<&str>) -> String {
@@ -64,6 +73,50 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<String, String
         Ok(resp) => classify_public_info(resp.json::<Value>().await.map_err(|e| e.to_string())).map(|_| resolved),
         Err(e) if e.is_timeout() => Err("no response from the server".to_string()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The URL the connect page will check for a saved server, or None when there
+/// is nothing to connect to. Addresses saved without a scheme are left to the
+/// page, which guesses one (`normalizeServerAddress` in find-webclient.js).
+pub fn auto_connect_url(saved: &str) -> Option<String> {
+    let url = saved.trim().trim_end_matches('/');
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")).then(|| url.to_string())
+}
+
+/// A probe of the saved server started at launch, while the window and webview
+/// are still being created, for the connect page's first check to pick up.
+pub struct EarlyProbe {
+    url: String,
+    ignore_ssl_errors: bool,
+    task: JoinHandle<(Result<String, String>, Instant)>,
+}
+
+impl EarlyProbe {
+    pub fn start(url: String, ignore_ssl_errors: bool) -> Self {
+        let target = url.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            let client = http_client(ignore_ssl_errors, CONNECTIVITY_TIMEOUT_MS);
+            let outcome = probe(&client, &target).await;
+            (outcome, Instant::now())
+        });
+        Self { url, ignore_ssl_errors, task }
+    }
+
+    /// The outcome to use for a check of `url`, waiting for a probe that is
+    /// still running. None means the caller has to probe by itself: the check
+    /// is for something else, the success is too old, or the probe had already
+    /// failed before anyone asked (the network may have come up since).
+    pub async fn outcome_for(self, url: &str, ignore_ssl_errors: bool, max_age: Duration) -> Option<Result<String, String>> {
+        if self.url != url || self.ignore_ssl_errors != ignore_ssl_errors {
+            self.task.abort();
+            return None;
+        }
+        let was_running = !self.task.inner().is_finished();
+        let (outcome, finished_at) = self.task.await.ok()?;
+        let usable = was_running || (outcome.is_ok() && finished_at.elapsed() <= max_age);
+        usable.then_some(outcome)
     }
 }
 
