@@ -53,6 +53,7 @@ class mpvAudioPlayer {
         self._bufferedRanges = [];
 
         self.play = (options) => {
+            cancelFade();
             self._started = false;
             self._timeUpdated = false;
             self._currentTime = null;
@@ -105,8 +106,15 @@ class mpvAudioPlayer {
             self._currentPlayOptions = null;
         };
 
-        self.stop = (destroyPlayer) => {
+        // Also when the fade-out of a stop is cut short by the next song:
+        // positions are ignored while fading.
+        function cancelFade() {
             cancelFadeTimeout();
+            self._isFadingOut = false;
+        }
+
+        self.stop = (destroyPlayer) => {
+            cancelFade();
 
             const src = self._currentSrc;
 
