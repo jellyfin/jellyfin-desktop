@@ -154,19 +154,25 @@ fn event_loop(player: Arc<Player>) {
                 state_dirty = true;
             }
             sys::mpv_event_id_MPV_EVENT_END_FILE => {
+                let seek_target = player.last_seek_target();
                 player.file_ended();
                 ranges.reset();
                 let end = unsafe { *(event.data as *const sys::mpv_event_end_file) };
-                if end.error < 0 {
-                    // As before, a failed file is only logged; the state stays.
-                    debug!("mpv event error: file ended with error {}", end.error);
-                    continue;
+                let Some(mut reason) = EndReason::from_mpv(end.reason) else { continue };
+                let mut error = unsafe { text(sys::mpv_error_string(end.error)) };
+                // Not for music: the length of some MP3 files is only a guess.
+                if reason == EndReason::Eof
+                    && !player.playback.lock().is_music
+                    && tracker.ended_early(seek_target)
+                {
+                    reason = EndReason::Error;
+                    error = "connection lost";
                 }
-                tracker.end_file(match end.reason {
-                    sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => EndReason::Error,
-                    sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP => EndReason::Stop,
-                    _ => EndReason::Eof,
-                });
+                tracker.end_file(reason);
+                if reason == EndReason::Error {
+                    warn!("playback failed: {error}");
+                    tracker.playback_error = error.to_string();
+                }
                 state_dirty = true;
                 let switching = player
                     .stream_switch_imminent
@@ -298,6 +304,7 @@ fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: Prop<'_>) ->
         }
         PROP_DURATION => {
             if let Prop::Double(d) = data {
+                t.duration = d;
                 emit(player, "updateDuration", ((d * 1000.0) as i64,));
             }
             false

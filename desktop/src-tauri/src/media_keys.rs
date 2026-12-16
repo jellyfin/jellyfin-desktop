@@ -188,8 +188,9 @@ fn set_controls_metadata(controls: &mut MediaControls, cmd: &Cmd) -> Result<(), 
     let Cmd::Metadata { title, artist, album, duration_ms, cover_url } = cmd else { return Ok(()) };
     controls.set_metadata(MediaMetadata {
         title: Some(title.as_str()),
-        artist: if artist.is_empty() { None } else { Some(artist.as_str()) },
-        album: if album.is_empty() { None } else { Some(album.as_str()) },
+        // Sent even when empty: souvlaki keeps the previous item's for None.
+        artist: Some(artist.as_str()),
+        album: Some(album.as_str()),
         cover_url: cover_url.as_deref(),
         duration: if *duration_ms > 0 { Some(Duration::from_millis(*duration_ms as u64)) } else { None },
     })

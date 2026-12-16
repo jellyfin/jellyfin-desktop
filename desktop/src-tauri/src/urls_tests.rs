@@ -7,6 +7,10 @@ fn base_url() {
     assert_eq!(base_url_of("http://10.0.0.5/web/index.html#/home"), "http://10.0.0.5");
     assert_eq!(base_url_of("https://h?query"), "https://h");
     assert_eq!(base_url_of("not a url"), "");
+    // a server below a path
+    assert_eq!(base_url_of("https://h/jellyfin/Videos/1/stream?x=/audio/"), "https://h/jellyfin");
+    assert_eq!(base_url_of("https://h/jellyfin/videos/1/master.m3u8"), "https://h/jellyfin");
+    assert_eq!(base_url_of("https://h/jellyfin/Audio/1/universal"), "https://h/jellyfin");
 }
 
 #[test]
@@ -49,6 +53,9 @@ fn artwork_falls_back_to_item_image_and_needs_everything() {
 }
 
 #[test]
-fn file_urls_use_forward_slashes() {
-    assert_eq!(file_url(std::path::Path::new("C:\\Temp\\a b.jpg")), "file:///C:/Temp/a b.jpg");
+fn file_urls_hold_a_path_windows_can_open() {
+    let url = file_url(std::path::Path::new("C:\\Temp/a b.jpg"));
+    assert_eq!(url, "file://C:\\Temp\\a b.jpg");
+    // what souvlaki does with it
+    assert_eq!(url.trim_start_matches("file://"), "C:\\Temp\\a b.jpg");
 }

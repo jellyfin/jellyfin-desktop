@@ -75,6 +75,42 @@ fn end_reasons_map_to_states() {
 }
 
 #[test]
+fn mpv_end_reasons() {
+    use libmpv2_sys as sys;
+    assert_eq!(EndReason::from_mpv(sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR), Some(EndReason::Error));
+    assert_eq!(EndReason::from_mpv(sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP), Some(EndReason::Stop));
+    assert_eq!(EndReason::from_mpv(sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF), Some(EndReason::Eof));
+    assert_eq!(EndReason::from_mpv(sys::mpv_end_file_reason_MPV_END_FILE_REASON_QUIT), Some(EndReason::Eof));
+    // a playlist goes on with its first entry
+    assert_eq!(EndReason::from_mpv(sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT), None);
+}
+
+#[test]
+fn a_file_that_ends_far_from_its_end_ended_early() {
+    let now = t0();
+    let mut t = Tracker::new();
+    t.start_file();
+    assert!(!t.ended_early(None), "unknown length");
+    t.duration = 3600.0;
+    t.position_update(1200.0, now);
+    assert!(t.ended_early(None));
+    // a seek to the end can finish the file before its position is reported
+    assert!(!t.ended_early(Some(3599.0)));
+    assert!(t.ended_early(Some(600.0)));
+    // less than 5 % left
+    t.position_update(3500.0, now);
+    assert!(!t.ended_early(None));
+    // less than 30 seconds left
+    t.duration = 60.0;
+    t.position_update(35.0, now);
+    assert!(!t.ended_early(None));
+    // nothing carries over to the next file
+    t.start_file();
+    t.duration = 3600.0;
+    assert!(t.ended_early(None));
+}
+
+#[test]
 fn video_active_needs_a_visible_window() {
     let mut t = Tracker::new();
     t.start_file();

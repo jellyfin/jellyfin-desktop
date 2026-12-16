@@ -53,6 +53,7 @@ class mpvAudioPlayer {
         self._bufferedRanges = [];
 
         self.play = (options) => {
+            cancelFade();
             self._started = false;
             self._timeUpdated = false;
             self._currentTime = null;
@@ -75,7 +76,7 @@ class mpvAudioPlayer {
         };
 
         function setCurrentSrc(options) {
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
                 const val = options.url;
                 self._currentSrc = val;
                 console.debug('playing url: ' + val);
@@ -88,8 +89,7 @@ class mpvAudioPlayer {
                     { startMilliseconds: ms, autoplay: true },
                     {type: 'music', headers: {'User-Agent': jmpInfo.userAgent}, metadata: options.item, media: {}},
                     '#1',
-                    '',
-                    resolve);
+                    '').then(resolve, reject);
             });
         }
 
@@ -105,8 +105,15 @@ class mpvAudioPlayer {
             self._currentPlayOptions = null;
         };
 
-        self.stop = (destroyPlayer) => {
+        // Also when the fade-out of a stop is cut short by the next song:
+        // positions are ignored while fading.
+        function cancelFade() {
             cancelFadeTimeout();
+            self._isFadingOut = false;
+        }
+
+        self.stop = (destroyPlayer) => {
+            cancelFade();
 
             const src = self._currentSrc;
 
@@ -191,11 +198,14 @@ class mpvAudioPlayer {
 
         function onError(error) {
             console.error(`media error: ${error}`);
+            if (!self._currentPlayOptions) return; // stopped in the meantime
+
             toast(`media error: ${error}`);
 
             self.events.trigger(self, 'error', [
                 {
-                    type: 'mediadecodeerror'
+                    // jellyfin-web looks up its message as 'PlaybackError.' + type
+                    type: 'MEDIA_DECODE_ERROR'
                 }
             ]);
         }
@@ -317,7 +327,7 @@ class mpvAudioPlayer {
     setVolume(val, save = true) {
         this._volume = val;
         if (save) {
-            this.saveVolume((val || 100) / 100);
+            this.saveVolume(val / 100);
             this.events.trigger(this, 'volumechange');
         }
         window.api.player.setVolume(val);

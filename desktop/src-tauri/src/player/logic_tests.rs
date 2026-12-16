@@ -8,7 +8,9 @@ fn loadfile_options_cover_start_music_autoplay_and_ua() {
         &json!({"startMilliseconds": 90500, "autoplay": true}),
         &json!({"type": "music", "headers": {"User-Agent": "JF/1"}}),
     );
-    assert_eq!(full, "start=+90.5,aid=no,sid=no,vid=no,pause=no,user-agent=JF/1,ad=,vd=");
+    assert_eq!(full, "start=+90.500,aid=no,sid=no,vid=no,pause=no,user-agent=JF/1,ad=,vd=");
+    let fraction = loadfile_options(&json!({"startMilliseconds": 1234567.8901}), &json!({}));
+    assert!(fraction.starts_with("start=+1234.568,"), "{fraction}");
     let empty_ua = loadfile_options(&json!({"autoplay": false}), &json!({"headers": {"User-Agent": ""}}));
     assert!(!empty_ua.contains("user-agent"));
 }

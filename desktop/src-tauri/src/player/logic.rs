@@ -20,9 +20,10 @@ pub const DISK_CACHE_MIN: i64 = GIB;
 /// pause state and the user agent the web client asked for.
 pub fn loadfile_options(options: &Value, metadata: &Value) -> String {
     let mut extra = String::new();
-    let start_ms = options.get("startMilliseconds").and_then(Value::as_i64).unwrap_or(0);
-    if start_ms != 0 {
-        extra.push_str(&format!("start=+{},", start_ms as f64 / 1000.0));
+    // Positions saved by other clients are not whole milliseconds.
+    let start_ms = options.get("startMilliseconds").and_then(Value::as_f64).unwrap_or(0.0);
+    if start_ms != 0.0 {
+        extra.push_str(&format!("start=+{:.3},", start_ms / 1000.0));
     }
     extra.push_str("aid=no,sid=no,");
     if metadata.get("type").and_then(Value::as_str) == Some("music") {
