@@ -6,6 +6,10 @@
         });
     }
 
+    function clampVolume(val) {
+        return Math.min(100, Math.max(0, Math.round(val)));
+    }
+
     class mpvVideoPlayer {
         constructor({ events, loading, appRouter, globalize, appHost, appSettings, confirm, dashboard }) {
             this.events = events;
@@ -99,6 +103,10 @@
              */
             this._paused = false;
             /**
+             * @type {boolean}
+             */
+            this._waiting = false;
+            /**
              * @type {int}
              */
             this._volume = 100;
@@ -154,7 +162,7 @@
 
                     this.loading.hide();
 
-                    const volume = this.getSavedVolume() * 100;
+                    const volume = clampVolume(this.getSavedVolume() * 100);
                     this.setVolume(volume, false);
 
                     this.setPlaybackRate(this.getPlaybackRate());
@@ -178,6 +186,8 @@
                     window.api.player.setVideoRectangle(0, 0, 0, 0);
                 }
 
+                this._waiting = false;
+
                 if (this._paused) {
                     this._paused = false;
                     this.events.trigger(this, 'unpause');
@@ -190,14 +200,28 @@
              * @private
              */
             this.onPause = () => {
+                this._waiting = false;
                 this._paused = true;
                 // For Syncplay ready notification
                 this.events.trigger(this, 'pause');
             };
 
-            this.onWaiting = () => {
-                this.events.trigger(this, 'waiting');
+            this.onWaiting = (percent) => {
+                console.log(`[MPV Signal] buffering: ${percent}`);
+
+                if (!this._waiting) {
+                    this._waiting = true;
+                    this.events.trigger(this, 'waiting');
+                }
             };
+
+            this.onCanceledLog = () => console.log('[MPV Signal] canceled');
+            this.onStoppedLog = () => console.log('[MPV Signal] stopped');
+            this.onStateChangedLog = (newState, oldState) => console.log(`[MPV Signal] stateChanged: ${oldState} -> ${newState}`);
+            this.onVideoPlaybackActiveLog = (active) => console.log(`[MPV Signal] videoPlaybackActive: ${active}`);
+            this.onWindowVisibleLog = (visible) => console.log(`[MPV Signal] windowVisible: ${visible}`);
+            this.onVideoRectangleChangedLog = () => console.log('[MPV Signal] onVideoRecangleChanged');
+            this.onMetaDataLog = (meta) => console.log(`[MPV Signal] onMetaData: ${JSON.stringify(meta)}`);
 
             /**
              * @private
@@ -244,6 +268,7 @@
         async play(options) {
             this._started = false;
             this._timeUpdated = false;
+            this._waiting = false;
             this._currentTime = null;
             this._bufferedRanges = [];
 
@@ -327,8 +352,10 @@
 
                 const streams = options.mediaSource?.MediaStreams || [];
 
-                // Handle audio
-                const audioRelIndex = this._audioTrackIndexToSetOnPlaying != null && this._audioTrackIndexToSetOnPlaying >= 0
+                // Handle audio. A server transcode carries only the selected
+                // audio stream, so it is always mpv track 1.
+                const isTranscode = options.playMethod === 'Transcode';
+                const audioRelIndex = !isTranscode && this._audioTrackIndexToSetOnPlaying != null && this._audioTrackIndexToSetOnPlaying >= 0
                     ? this.getRelativeIndexByType(streams, this._audioTrackIndexToSetOnPlaying, 'Audio')
                     : 1;
 
@@ -439,8 +466,10 @@
             console.log('[MPV] setAudioStreamIndex called with index:', index);
             this._audioTrackIndexToSetOnPlaying = index;
 
-            const streams = this._currentPlayOptions?.mediaSource?.MediaStreams || [];
-            const relIndex = index < 0 ? -1 : this.getRelativeIndexByType(streams, index, 'Audio');
+            const playOptions = this._currentPlayOptions;
+            const streams = playOptions?.mediaSource?.MediaStreams || [];
+            const isTranscode = playOptions?.playMethod === 'Transcode';
+            const relIndex = index < 0 ? -1 : (isTranscode ? 1 : this.getRelativeIndexByType(streams, index, 'Audio'));
             console.log('[MPV] Mapped audio index:', index, '->', relIndex);
             window.api.player.setAudioStream(relIndex != null ? relIndex : -1);
         }
@@ -493,6 +522,7 @@
 
             const player = window.api.player;
             this._hasConnection = false;
+            this._waiting = false;
             this._bufferedRanges = [];
             player.playing.disconnect(this.onPlaying);
             player.positionUpdate.disconnect(this.onTimeUpdate);
@@ -501,6 +531,14 @@
             player.updateDuration.disconnect(this.onDuration);
             player.error.disconnect(this.onError);
             player.paused.disconnect(this.onPause);
+            player.buffering.disconnect(this.onWaiting);
+            player.canceled.disconnect(this.onCanceledLog);
+            player.stopped.disconnect(this.onStoppedLog);
+            player.stateChanged.disconnect(this.onStateChangedLog);
+            player.videoPlaybackActive.disconnect(this.onVideoPlaybackActiveLog);
+            player.windowVisible.disconnect(this.onWindowVisibleLog);
+            player.onVideoRecangleChanged.disconnect(this.onVideoRectangleChangedLog);
+            player.onMetaData.disconnect(this.onMetaDataLog);
             player.bufferedRangesUpdated.disconnect(this.onBufferedRangesUpdated);
         }
 
@@ -549,19 +587,17 @@
                     player.updateDuration.connect(this.onDuration);
                     player.error.connect(this.onError);
                     player.paused.connect(this.onPause);
+                    player.buffering.connect(this.onWaiting);
                     player.bufferedRangesUpdated.connect(this.onBufferedRangesUpdated);
 
                     // Log all other signals
-                    player.buffering.connect((percent) => {
-                        console.log(`[MPV Signal] buffering: ${percent}`);
-                    });
-                    player.canceled.connect(() => console.log('[MPV Signal] canceled'));
-                    player.stopped.connect(() => console.log('[MPV Signal] stopped'));
-                    player.stateChanged.connect((newState, oldState) => console.log(`[MPV Signal] stateChanged: ${oldState} -> ${newState}`));
-                    player.videoPlaybackActive.connect((active) => console.log(`[MPV Signal] videoPlaybackActive: ${active}`));
-                    player.windowVisible.connect((visible) => console.log(`[MPV Signal] windowVisible: ${visible}`));
-                    player.onVideoRecangleChanged.connect(() => console.log('[MPV Signal] onVideoRecangleChanged'));
-                    player.onMetaData.connect((meta) => console.log(`[MPV Signal] onMetaData: ${JSON.stringify(meta)}`));
+                    player.canceled.connect(this.onCanceledLog);
+                    player.stopped.connect(this.onStoppedLog);
+                    player.stateChanged.connect(this.onStateChangedLog);
+                    player.videoPlaybackActive.connect(this.onVideoPlaybackActiveLog);
+                    player.windowVisible.connect(this.onWindowVisibleLog);
+                    player.onVideoRecangleChanged.connect(this.onVideoRectangleChangedLog);
+                    player.onMetaData.connect(this.onMetaDataLog);
                 }
 
                 if (options.fullscreen) {
@@ -779,6 +815,7 @@
     setVolume(val, save = true) {
         val = Number(val);
         if (!isNaN(val)) {
+            val = clampVolume(val);
             this._volume = val;
             if (save) {
                 this.saveVolume(val / 100);
@@ -789,7 +826,7 @@
     }
 
     getVolume() {
-        return this._volume;
+        return clampVolume(this._volume ?? 100);
     }
 
     volumeUp() {

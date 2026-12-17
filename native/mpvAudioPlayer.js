@@ -30,6 +30,10 @@ function cancelFadeTimeout() {
     }
 }
 
+function clampVolume(val) {
+    return Math.min(100, Math.max(0, Math.round(val)));
+}
+
 class mpvAudioPlayer {
     constructor({ events, appHost, appSettings, toast }) {
         const self = this;
@@ -47,7 +51,8 @@ class mpvAudioPlayer {
         self._duration = undefined;
         self._currentTime = undefined;
         self._paused = false;
-        self._volume = self.getSavedVolume() * 100;
+        self._waiting = false;
+        self._volume = clampVolume(self.getSavedVolume() * 100);
         self._playRate = 1;
         self._hasConnection = false;
         self._bufferedRanges = [];
@@ -55,6 +60,7 @@ class mpvAudioPlayer {
         self.play = (options) => {
             self._started = false;
             self._timeUpdated = false;
+            self._waiting = false;
             self._currentTime = null;
             self._duration = undefined;
             self._bufferedRanges = [];
@@ -68,6 +74,7 @@ class mpvAudioPlayer {
                 player.updateDuration.connect(onDuration);
                 player.error.connect(onError);
                 player.paused.connect(onPause);
+                player.buffering.connect(onWaiting);
                 player.bufferedRangesUpdated.connect(onBufferedRangesUpdated);
             }
 
@@ -135,6 +142,7 @@ class mpvAudioPlayer {
 
             const player = window.api.player;
             self._hasConnection = false;
+            self._waiting = false;
             player.playing.disconnect(onPlaying);
             player.positionUpdate.disconnect(onTimeUpdate);
             player.finished.disconnect(onEnded);
@@ -142,6 +150,7 @@ class mpvAudioPlayer {
             player.updateDuration.disconnect(onDuration);
             player.error.disconnect(onError);
             player.paused.disconnect(onPause);
+            player.buffering.disconnect(onWaiting);
             player.bufferedRangesUpdated.disconnect(onBufferedRangesUpdated);
             self._bufferedRanges = [];
         };
@@ -166,11 +175,13 @@ class mpvAudioPlayer {
             if (!self._started) {
                 self._started = true;
 
-                const volume = self.getSavedVolume() * 100;
+                const volume = clampVolume(self.getSavedVolume() * 100);
                 self.setVolume(volume, volume != self._volume);
             }
 
             self.setPlaybackRate(self.getPlaybackRate());
+
+            self._waiting = false;
 
             if (self._paused) {
                 self._paused = false;
@@ -181,8 +192,16 @@ class mpvAudioPlayer {
         }
 
         function onPause() {
+            self._waiting = false;
             self._paused = true;
             self.events.trigger(self, 'pause');
+        }
+
+        function onWaiting() {
+            if (!self._waiting) {
+                self._waiting = true;
+                self.events.trigger(self, 'waiting');
+            }
         }
 
         function onBufferedRangesUpdated(ranges) {
@@ -315,16 +334,20 @@ class mpvAudioPlayer {
     }
 
     setVolume(val, save = true) {
-        this._volume = val;
-        if (save) {
-            this.saveVolume((val || 100) / 100);
-            this.events.trigger(this, 'volumechange');
+        val = Number(val);
+        if (!isNaN(val)) {
+            val = clampVolume(val);
+            this._volume = val;
+            if (save) {
+                this.saveVolume((val || 100) / 100);
+                this.events.trigger(this, 'volumechange');
+            }
+            window.api.player.setVolume(val);
         }
-        window.api.player.setVolume(val);
     }
 
     getVolume() {
-        return this._volume;
+        return clampVolume(this._volume ?? 100);
     }
 
     volumeUp() {

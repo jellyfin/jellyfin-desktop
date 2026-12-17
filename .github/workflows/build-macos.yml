@@ -15,8 +15,10 @@ jobs:
         include:
           - runner: macos-15
             artifact: macos-arm64
-          - runner: macos-15-intel
-            artifact: macos-x86_64
+          # disable intel macOS runner since HomeBrew doesn't have any x86_64 prebuilt binaries anymore
+          # and we're hitting the timeout while building mpv
+          # - runner: macos-15-intel
+          #   artifact: macos-x86_64
     runs-on: ${{ matrix.runner }}
     steps:
     - uses: actions/checkout@v7
@@ -25,10 +27,7 @@ jobs:
     - name: Install Qt
       uses: jurplel/install-qt-action@v4
       with:
-        # using older version due to severe memory leak
-        # https://qt-project.atlassian.net/browse/QTBUG-141377https://qt-project.atlassian.net/browse/QTBUG-141377
-        #version: '6.10.1'
-        version: '6.9.3'
+        version: '6.11.3'
         arch: clang_64
         modules: 'qtwebengine qtwebchannel qtpositioning'
     - name: Install dependencies
@@ -51,7 +50,7 @@ jobs:
         brew install create-dmg
         VERSION=$(cat VERSION)
         ARCH=$(uname -m)
-        DMG_NAME="JellyfinDesktop-${VERSION}-${ARCH}.dmg"
+        DMG_NAME="jellyfin-desktop-${ARCH}.dmg"
         create-dmg \
           --volname "Jellyfin Desktop v${VERSION}" \
           --no-internet-enable \
@@ -63,5 +62,5 @@ jobs:
     - name: Archive production artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: ${{ matrix.artifact }}
-        path: ${{ github.workspace }}/JellyfinDesktop-*.dmg
+        path: ${{ github.workspace }}/jellyfin-desktop-*.dmg
+        archive: false
