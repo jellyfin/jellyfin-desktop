@@ -69,6 +69,10 @@ void WindowManager::initializeWindow(QQuickWindow* window)
     return;
   }
 
+#ifdef Q_OS_MAC
+  OSXUtils::SetupWindowMenu();
+#endif
+
 #ifdef Q_OS_WIN
   // Windows 11 with Advanced Color (HDR or Auto Color Management): a
   // borderless OpenGL window that exactly matches the monitor rectangle can
