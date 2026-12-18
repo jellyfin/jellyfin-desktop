@@ -296,6 +296,7 @@ fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: Prop<'_>) ->
                     emit(player, "positionUpdate", (ms,));
                 }
                 player.log_health();
+                player.check_blending();
             }
             false
         }

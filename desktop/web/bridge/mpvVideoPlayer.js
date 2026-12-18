@@ -417,6 +417,12 @@
                 console.log('[MPV] Subtitle track index:', this._subtitleTrackIndexToSetOnPlaying);
 
                 const streamdata = {type: 'video', headers: {'User-Agent': jmpInfo.userAgent}, metadata: options.item, media: {}};
+                // A conversion by the server is SDR whenever SDR was asked for.
+                const videoStream = (options.mediaSource?.MediaStreams || []).find((s) => s.Type === 'Video');
+                const range = videoStream?.VideoRangeType || videoStream?.VideoRange;
+                if (range) {
+                    streamdata.hdr = range !== 'SDR' && !(options.playMethod === 'Transcode' && jmpInfo.weakGraphics);
+                }
                 const fps = this.tryGetFramerate(options);
                 if (fps) {
                     streamdata.frameRate = fps;

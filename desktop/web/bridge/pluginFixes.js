@@ -17,7 +17,8 @@
 
     window.addEventListener = function (type, listener, options) {
         const result = add.apply(this, arguments);
-        if (isLeaky(type, listener)) {
+        // The browser ignores a second add of the same listener, so it is kept once.
+        if (isLeaky(type, listener) && !kept.some(([l]) => l === listener)) {
             kept.push([listener, options]);
             const pages = Math.max(1, document.querySelectorAll('.homeSectionsContainer').length);
             while (kept.length > pages) {

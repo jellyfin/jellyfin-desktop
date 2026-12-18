@@ -33,6 +33,11 @@ pub fn build_init_script(settings: &Settings, app_origin: &str, user_agent: &str
         "userAgent": user_agent,
         "scriptPath": app_origin,
         "mode": settings.string(settings::SECTION_MAIN, "layout"),
+        // Weak graphics ask the server for SDR versions of HDR video (see nativeshell.js).
+        "weakGraphics": crate::player::logic::weak_graphics_mode(
+            crate::gpu::primary().is_some_and(|a| crate::player::logic::weak_gpu(a.dedicated_mb, a.software)),
+            &settings.string(settings::SECTION_VIDEO, "scaling"),
+        ),
         "sections": settings.ordered_sections(),
         "settingsDescriptions": settings.setting_descriptions_map(),
         "settings": settings.all_values(""),

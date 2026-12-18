@@ -41,3 +41,10 @@ test('other listeners, and listeners the plugin removes itself, are left alone',
     p.window.addEventListener('scroll', p.handler());
     assert.deepEqual([...p.live].sort(), ['resize:hss0', 'scroll:hss2', 'scroll:onScroll']);
 });
+
+test('a listener the plugin adds again is not removed', () => {
+    const p = page();
+    const h = p.handler();
+    for (let i = 0; i < 5; i++) p.window.addEventListener('scroll', h);
+    assert.deepEqual([...p.live], ['scroll:' + h.id]);
+});

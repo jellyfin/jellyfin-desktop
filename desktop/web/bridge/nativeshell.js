@@ -76,7 +76,9 @@ function getDeviceProfile() {
         });
     }
 
-    if (jmpInfo.settings.video.force_transcode_hdr) {
+    // Weak graphics can't convert 4K HDR to SDR for every frame smoothly; the
+    // server converts once instead (see weak_graphics_mode in player/logic.rs).
+    if (jmpInfo.settings.video.force_transcode_hdr || jmpInfo.weakGraphics) {
         CodecProfiles.push({
             'Type': 'Video',
             'Conditions': [

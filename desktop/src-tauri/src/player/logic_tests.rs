@@ -217,8 +217,28 @@ fn weak_graphics_get_the_older_renderer_unless_high_quality_is_chosen() {
 
 #[test]
 fn only_4k_in_light_mode_gets_the_reduced_size_filters() {
-    assert_eq!(light_video_filters(true, 3840), "format=dolbyvision=no,d3d11vpp=scale=0.5");
-    assert_eq!(light_video_filters(true, 1920), "");
-    assert_eq!(light_video_filters(false, 3840), "");
-    assert_eq!(light_video_filters(true, 0), "");
+    assert_eq!(light_video_filters(true, 3840, true, true), "format=dolbyvision=no,d3d11vpp=scale=0.5");
+    assert_eq!(light_video_filters(true, 3840, true, false), "format=dolbyvision=no");
+    assert_eq!(light_video_filters(true, 3840, false, true), "", "SDR from the server: nothing to save");
+    assert_eq!(light_video_filters(true, 1920, true, true), "");
+    assert_eq!(light_video_filters(false, 3840, true, true), "");
+    assert_eq!(light_video_filters(true, 0, true, true), "");
+}
+
+#[test]
+fn blending_stops_when_frames_are_lost_quickly_but_not_for_a_few() {
+    let mut w = BlendWatch::default();
+    // a few lost now and then: fine
+    for i in 0..60 {
+        assert!(!w.too_many_lost(i as f64, (i / 5) as u64));
+    }
+    // a burst of lost frames within 10 s: stop
+    let mut w = BlendWatch::default();
+    assert!(!w.too_many_lost(0.0, 0));
+    assert!(!w.too_many_lost(4.0, 10));
+    assert!(w.too_many_lost(8.0, 20));
+    // a new file starts its counts at 0
+    let mut w = BlendWatch::default();
+    assert!(!w.too_many_lost(0.0, 500));
+    assert!(!w.too_many_lost(1.0, 2));
 }

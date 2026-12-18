@@ -39,6 +39,8 @@ pub struct Playback {
     pub current_subtitle_stream: Value,
     pub media_frame_rate: f64,
     pub is_music: bool,
+    /// What the page says the video is; unknown counts as HDR.
+    pub is_hdr: bool,
     pub web_playlist: Value,
     pub current_web_playlist_item_id: String,
     pub passthrough_codecs: Vec<String>,
@@ -66,6 +68,10 @@ pub struct Player {
     /// Efficient scaling and HDR in use: no frame blending on top of it.
     light: AtomicBool,
     last_health: Mutex<std::time::Instant>,
+    /// Frame blending is on for the current file, and how it is going.
+    blending: AtomicBool,
+    /// Since blending started, last check, frames lost so far.
+    blend_watch: Mutex<(std::time::Instant, std::time::Instant, logic::BlendWatch)>,
     /// Top-level window handle (for display lookups).
     pub window_hwnd: std::sync::atomic::AtomicIsize,
 }
@@ -157,6 +163,8 @@ impl Player {
             has_mpv_conf: mpv_conf.is_some_and(|p| p.exists()),
             light: AtomicBool::new(false),
             last_health: Mutex::new(std::time::Instant::now()),
+            blending: AtomicBool::new(false),
+            blend_watch: Mutex::new((std::time::Instant::now(), std::time::Instant::now(), logic::BlendWatch::default())),
             window_hwnd: std::sync::atomic::AtomicIsize::new(window as isize),
         });
 
@@ -248,6 +256,7 @@ impl Player {
             let mut pb = self.playback.lock();
             pb.media_frame_rate = metadata.get("frameRate").and_then(Value::as_f64).unwrap_or(0.0);
             pb.is_music = metadata.get("type").and_then(Value::as_str) == Some("music");
+            pb.is_hdr = metadata.get("hdr").and_then(Value::as_bool).unwrap_or(true);
             pb.current_audio_stream = audio;
             pb.current_subtitle_stream = subtitle;
         }
@@ -280,6 +289,8 @@ impl Player {
         let screen_hz = self.mpv.get_property::<f64>("display-fps").unwrap_or(0.0);
         let blend = logic::blend_frames(fps, screen_hz) && (reduced || !self.light.load(Ordering::Relaxed));
         debug!("frame blending {blend} for {fps} fps on a {screen_hz} Hz screen");
+        self.blending.store(blend, Ordering::Relaxed);
+        *self.blend_watch.lock() = (std::time::Instant::now(), std::time::Instant::now(), logic::BlendWatch::default());
         self.set("video-sync", if blend { "display-resample" } else { "audio" });
         self.set("interpolation", blend);
         if blend {
@@ -302,6 +313,9 @@ impl Player {
     }
     pub fn seek_to(&self, ms: i64) {
         // The lock also covers sending, to keep the seeks in the gate's order.
+        // A jump loses a few frames while mpv refills; it says nothing about
+        // whether blending fits, so the blend watch starts over.
+        *self.blend_watch.lock() = (std::time::Instant::now(), std::time::Instant::now(), logic::BlendWatch::default());
         let mut gate = self.seek.lock();
         let precision = gate.request(ms);
         if !self.send_seek(ms, precision) {
@@ -792,15 +806,31 @@ impl Player {
             return;
         }
         let count = self.get_string("track-list/count").and_then(|c| c.parse::<i64>().ok()).unwrap_or(0);
-        let width = (0..count)
-            .find(|i| self.get_string(&format!("track-list/{i}/type")).as_deref() == Some("video"))
-            .and_then(|i| self.get_string(&format!("track-list/{i}/demux-w")))
+        let track = |i: i64, key: &str| self.get_string(&format!("track-list/{i}/{key}"));
+        // The film, not a cover picture stored as a video track; the default one if marked.
+        let films: Vec<i64> = (0..count)
+            .filter(|&i| track(i, "type").as_deref() == Some("video") && track(i, "albumart").as_deref() != Some("yes"))
+            .collect();
+        let width = films
+            .iter()
+            .find(|&&i| track(i, "default").as_deref() == Some("yes"))
+            .or(films.first())
+            .and_then(|&i| track(i, "demux-w"))
             .and_then(|w| w.parse::<i64>().ok())
             .unwrap_or(0);
-        let filters = logic::light_video_filters(self.light.load(Ordering::Relaxed), width);
+        // The decoder is chosen from the same setting before any frame exists.
+        let hwdec = self.get_string("hwdec").unwrap_or_default();
+        let d3d11_frames = hwdec.contains("auto") && !hwdec.contains("copy") || hwdec.contains("d3d11va") && !hwdec.contains("copy");
+        let light = self.light.load(Ordering::Relaxed);
+        let hdr = self.playback.lock().is_hdr;
+        let filters = logic::light_video_filters(light, width, hdr, d3d11_frames);
         self.set("vf", filters);
         if !filters.is_empty() {
             info!("light mode for {width} px video: {filters}");
+        }
+        // Reduced HDR work or no HDR at all leaves weak graphics room to blend;
+        // the blend watch still turns it off if frames get lost.
+        if light && (!filters.is_empty() || !hdr) {
             self.update_frame_blending(true);
         }
     }
@@ -808,6 +838,33 @@ impl Player {
     /// Every 30 s of playback, one log line on how smoothly frames are shown,
     /// so a run on a real device says why it stutters. Counts are since the
     /// file started.
+    /// Turns blending off for the rest of the file once the GPU can't keep up
+    /// with it (see `logic::BlendWatch`). Checked about once a second.
+    pub fn check_blending(&self) {
+        if !self.blending.load(Ordering::Relaxed) {
+            return;
+        }
+        let lost = {
+            let n = |name: &str| self.get_string(name).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let mut watch = self.blend_watch.lock();
+            // Starting always loses a few frames while shaders and buffers warm up.
+            if watch.0.elapsed() < std::time::Duration::from_secs(8) || watch.1.elapsed() < std::time::Duration::from_secs(1) {
+                return;
+            }
+            watch.1 = std::time::Instant::now();
+            let lost = n("frame-drop-count") + n("vo-delayed-frame-count");
+            let secs = watch.0.elapsed().as_secs_f64();
+            if !watch.2.too_many_lost(secs, lost) {
+                return;
+            }
+            lost
+        };
+        info!("frame blending off: the GPU lost {lost} frames with it");
+        self.blending.store(false, Ordering::Relaxed);
+        self.set("interpolation", false);
+        self.set("video-sync", "audio");
+    }
+
     pub fn log_health(&self) {
         let mut last = self.last_health.lock();
         if last.elapsed() < std::time::Duration::from_secs(30) {
