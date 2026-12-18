@@ -108,7 +108,7 @@ function createPage({ baseline = false, scripts, failing = [], storage = {}, glo
     const windowTarget = new Element('window');
     const documentTarget = new Element('document');
     const document = {
-        body, head, readyState: 'complete',
+        body, head, readyState: 'complete', documentElement: new Element('html'),
         createElement: (t) => new Element(t),
         createTextNode: (text) => ({ text }),
         querySelector: (sel) => [...body.walk()].find((e) => e.classList?.contains(sel.slice(1))) || null,
@@ -191,7 +191,7 @@ function createPlaybackManager() {
     };
 }
 
-function createVideoPlayer(page) {
+function createVideoPlayer(page, extra = {}) {
     const calls = { show: 0 };
     const player = new page.window._mpvVideoPlayer({
         events: Events,
@@ -199,7 +199,8 @@ function createVideoPlayer(page) {
         appRouter: { showVideoOsd() {} },
         appHost: {}, globalize: {},
         appSettings: { get: () => 1, set() {} },
-        dashboard: { default: { setBackdropTransparency() {} } }
+        dashboard: { default: { setBackdropTransparency() {} } },
+        ...extra
     });
     return { player, calls };
 }

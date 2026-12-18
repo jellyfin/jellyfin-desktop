@@ -1,5 +1,10 @@
 /* eslint-disable indent */
 (function() {
+    const SEEK_STALL_MS = 3000;
+    const STALL_WINDOW_MS = 60000;
+    const LONG_STALL_MS = 5000;
+    const QUALITY_HOLD_MS = 30 * 60000;
+
     function getMediaStreamAudioTracks(mediaSource) {
         return mediaSource.MediaStreams.filter(function (s) {
             return s.Type === 'Audio';
@@ -7,7 +12,8 @@
     }
 
     class mpvVideoPlayer {
-        constructor({ events, loading, appRouter, globalize, appHost, appSettings, confirm, dashboard }) {
+        constructor({ events, loading, appRouter, globalize, appHost, appSettings, confirm, dashboard, playbackManager }) {
+            this.playbackManager = playbackManager;
             this.events = events;
             this.loading = loading;
             this.appRouter = appRouter;
@@ -178,6 +184,8 @@
                     window.api.player.setVideoRectangle(0, 0, 0, 0);
                 }
 
+                this._stall = null;
+
                 if (this._paused) {
                     this._paused = false;
                     this.events.trigger(this, 'unpause');
@@ -258,6 +266,7 @@
                 if (this._started) {
                     this.loading.show();
                     this.onWaiting();
+                    this.noteStall();
                 }
             };
 
@@ -286,12 +295,53 @@
             ];
         }
 
+        /**
+         * @private
+         * With Auto quality the original file is played first (bitrateTest.js).
+         * If it can't keep up, which shows as two stalls within a minute or one
+         * that lasts, jellyfin-web is asked to measure the connection again and
+         * switch to a version that fits, as its own quality menu would.
+         * Stalls caused by seeking don't count.
+         */
+        noteStall() {
+            const options = this._currentPlayOptions;
+            const quality = window.jfdQuality;
+            if (!options || options.playMethod === 'Transcode' || this._steppedDown
+                || !this.playbackManager || !quality?.isAuto()) return;
+            const now = performance.now();
+            if (this._lastSeekAt !== undefined && now - this._lastSeekAt < SEEK_STALL_MS) return;
+            this._stalls = (this._stalls || []).filter((t) => now - t < STALL_WINDOW_MS);
+            this._stalls.push(now);
+            if (this._stalls.length >= 2) return this.stepDown();
+            clearTimeout(this._stallTimer);
+            const stall = this._stall = {};
+            this._stallTimer = setTimeout(() => {
+                if (this._stall === stall) this.stepDown();
+            }, LONG_STALL_MS);
+        }
+
+        /**
+         * @private
+         */
+        stepDown() {
+            if (this._steppedDown) return;
+            this._steppedDown = true;
+            clearTimeout(this._stallTimer);
+            console.log('[MPV] original file can\'t keep up, asking for a lighter version');
+            window.jfdQuality.hold(QUALITY_HOLD_MS);
+            this.playbackManager.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: true }, this);
+        }
+
         currentSrc() {
             return this._currentSrc;
         }
 
         async play(options) {
             this._started = false;
+            this._steppedDown = false;
+            this._stalls = [];
+            this._stall = null;
+            clearTimeout(this._stallTimer);
             this._timeUpdated = false;
             this._currentTime = null;
             this._bufferedRanges = [];
@@ -527,6 +577,7 @@
             const dlg = this._videoDialog;
             if (dlg) {
                 this.setTransparency(0); // TRANSPARENCY_LEVEL.None
+                document.documentElement.classList.remove('jfd-video');
                 this._videoDialog = null;
                 dlg.parentNode.removeChild(dlg);
             }
@@ -584,6 +635,9 @@
 
                 document.body.insertBefore(dlg, document.body.firstChild);
                 this.setTransparency(2); // TRANSPARENCY_LEVEL.Full
+                // Themes may draw decorations behind the page, which would
+                // show over the video.
+                document.documentElement.classList.add('jfd-video');
                 this._videoDialog = dlg;
                 const player = window.api.player;
                 if (!this._hasConnection) {
@@ -670,6 +724,7 @@
     // Save this for when playback stops, because querying the time at that point might return 0
     currentTime(val) {
         if (val != null) {
+            this._lastSeekAt = performance.now();
             window.api.player.seekTo(val);
             return;
         }

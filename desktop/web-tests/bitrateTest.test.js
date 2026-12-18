@@ -72,51 +72,54 @@ test('a test cancelled while waiting is never sent', () => {
     assert.deepEqual(page.sent, []);
 });
 
-function playback({ needs, stored = {}, fail = false }) {
-    const asked = [];
-    const localStorage = { ...stored };
-    Object.defineProperty(localStorage, 'getItem', { value: (k) => localStorage[k] ?? null });
+function quality({ stored = {}, held = false } = {}) {
+    const store = { ...stored };
+    const opened = [], sent = [];
     const page = createPage({
         scripts: ['bitrateTest.js'],
         globals: {
-            XMLHttpRequest: class { open() {} send() {} }, PerformanceObserver: class { observe() {} }, localStorage,
-            fetch: async (url) => {
-                const limit = Number(/MaxStreamingBitrate=(\d+)/.exec(url)?.[1]);
-                asked.push(limit);
-                if (fail && asked.length === 1) throw new Error('offline');
-                const body = { MediaSources: [limit >= needs ? {} : { TranscodingUrl: '/t' }] };
-                return { ok: true, json: async () => body, clone() { return this; } };
-            }
+            PerformanceObserver: class { observe() {} },
+            XMLHttpRequest: class { open(m, url) { opened.push(url); } send(body) { sent.push(body); } },
+            localStorage: Object.assign(Object.create({ getItem: (k) => store[k] ?? null }), store),
+            sessionStorage: { getItem: () => (held ? String(Date.now() + 60000) : null), setItem() {} },
+            fetch: async (url, init) => ({ url, body: init?.body })
         }
     });
-    const ask = async (more = '') => (await (await page.window.fetch(
-        'https://s/Items/1/PlaybackInfo?MaxStreamingBitrate=28000000' + more, { method: 'POST' })).json()).MediaSources[0];
-    return { asked, ask };
+    const xhr = (url, body) => {
+        const x = new page.window.XMLHttpRequest();
+        x.open('POST', url);
+        x.send(body);
+    };
+    return { page, opened, sent, xhr };
 }
+const INFO = 'https://s/Items/1/PlaybackInfo?userId=u&maxStreamingBitrate=10000000&startTimeTicks=0';
+const BODY = '{"DeviceProfile":{},"MaxStreamingBitrate":10000000}';
 
-test('an original that fits 85% of the connection is not converted', async () => {
-    const { asked, ask } = playback({ needs: 33e6 });
-    assert.deepEqual(await ask(), {});
-    assert.deepEqual(asked, [34e6]);
+test('with Auto quality the original file is asked for, by XHR and fetch', async () => {
+    const q = quality();
+    q.xhr(INFO, BODY);
+    assert.match(q.opened[0], /maxStreamingBitrate=200000000&/);
+    assert.match(q.sent[0], /"MaxStreamingBitrate":200000000/);
+    const r = await q.page.window.fetch(INFO, { method: 'POST', body: BODY });
+    assert.match(r.url, /maxStreamingBitrate=200000000/);
+    assert.match(r.body, /"MaxStreamingBitrate":200000000/);
 });
 
-test('a conversion is only ever asked for with the usual limit', async () => {
-    const { asked, ask } = playback({ needs: 60e6 });
-    assert.ok((await ask()).TranscodingUrl);
-    assert.deepEqual(asked, [34e6, 28e6]);
+test('a quality chosen by hand, a step down and forced conversions are left alone', () => {
+    const cases = [
+        [quality({ stored: { 'enableautobitratebitrate-Video-false': 'false' } }), INFO],
+        [quality({ held: true }), INFO],
+        [quality(), INFO + '&enableDirectPlay=false&enableDirectStream=false']
+    ];
+    for (const [q, url] of cases) {
+        q.xhr(url, BODY);
+        assert.equal(q.opened[0], url);
+        assert.equal(q.sent[0], BODY);
+    }
 });
 
-test('a quality chosen by hand and a forced conversion are left alone', async () => {
-    const manual = playback({ needs: 33e6, stored: { 'enableautobitratebitrate-Video-false': 'false' } });
-    await manual.ask();
-    assert.deepEqual(manual.asked, [28e6]);
-    const forced = playback({ needs: 33e6 });
-    await forced.ask('&EnableDirectPlay=false');
-    assert.deepEqual(forced.asked, [28e6]);
-});
-
-test('when the first question fails the usual one is asked', async () => {
-    const { asked, ask } = playback({ needs: 33e6, fail: true });
-    await ask();
-    assert.deepEqual(asked, [34e6, 28e6]);
+test('other requests are not changed', () => {
+    const q = quality();
+    q.xhr('https://s/Items?maxStreamingBitrate=1', 'x');
+    assert.deepEqual([q.opened, q.sent], [['https://s/Items?maxStreamingBitrate=1'], ['x']]);
 });

@@ -52,3 +52,56 @@ test('turning the volume down to zero does not save full volume', () => {
     player.setVolume(0);
     assert.equal(saved.volume, 0.5);
 });
+
+function stalls({ playMethod = 'DirectPlay', auto = true } = {}) {
+    const page = createPage({
+        scripts: ['api.js', 'mpvVideoPlayer.js'],
+        globals: { jfdQuality: { isAuto: () => auto, hold() {} } }
+    });
+    const steps = [];
+    const playbackManager = { setMaxStreamingBitrate: (o, p) => steps.push([o, p]) };
+    const { player } = createVideoPlayer(page, { playbackManager });
+    const start = async () => {
+        await player.play({ ...playOptions, playMethod });
+        page.emit('player:playing');
+    };
+    const stall = (ms = 1000) => {
+        page.emit('player:buffering', 0);
+        page.clock.advance(ms);
+        page.emit('player:playing');
+    };
+    return { page, player, steps, start, stall };
+}
+
+test('an original that stalls twice in a minute is swapped for a lighter version once', async () => {
+    const s = stalls();
+    await s.start();
+    s.stall();
+    s.page.clock.advance(20000);
+    assert.equal(s.steps.length, 0);
+    s.stall();
+    s.stall();
+    assert.equal(s.steps.length, 1);
+    assert.equal(s.steps[0][0].enableAutomaticBitrateDetection, true);
+    assert.equal(s.steps[0][1], s.player);
+});
+
+test('one long stall also steps down, short ones far apart do not', async () => {
+    const s = stalls();
+    await s.start();
+    s.stall(6000);
+    assert.equal(s.steps.length, 1);
+    const t = stalls();
+    await t.start();
+    for (let i = 0; i < 4; i++) { t.stall(); t.page.clock.advance(61000); }
+    assert.equal(t.steps.length, 0);
+});
+
+test('stalls after seeking, in conversions or with a chosen quality change nothing', async () => {
+    const seek = stalls();
+    await seek.start();
+    for (let i = 0; i < 3; i++) { seek.player.currentTime(1000 * i); seek.stall(500); }
+    const cases = [seek, stalls({ playMethod: 'Transcode' }), stalls({ auto: false })];
+    for (const s of cases.slice(1)) { await s.start(); s.stall(); s.stall(6000); }
+    assert.deepEqual(cases.map((s) => s.steps.length), [0, 0, 0]);
+});
