@@ -452,6 +452,28 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    // GPU use of the web interface. Settings that were never saved read as JSON null,
+    // so they get their default here.
+    auto readBoolSetting = [](const char* key, bool defaultValue)
+    {
+      QVariant value = SettingsComponent::readPreinitValue(SETTINGS_SECTION_MAIN, key);
+      return value.typeId() == QMetaType::Bool ? value.toBool() : defaultValue;
+    };
+
+    bool webGpu = readBoolSetting("webGpuAcceleration", true) && !parser.isSet("disable-gpu");
+    if (!webGpu)
+      chromiumFlags << "--disable-gpu";
+
+    QVariant gpuRasterizationValue = SettingsComponent::readPreinitValue(SETTINGS_SECTION_MAIN, "webGpuRasterization");
+    QString gpuRasterization = gpuRasterizationValue.typeId() == QMetaType::QString ? gpuRasterizationValue.toString() : "default";
+    if (webGpu && gpuRasterization == "enabled")
+      chromiumFlags << "--enable-gpu-rasterization";
+    else if (webGpu && gpuRasterization == "disabled")
+      chromiumFlags << "--disable-gpu-rasterization";
+
+    if (webGpu && !readBoolSetting("webGpuCompositing", true))
+      chromiumFlags << "--disable-gpu-compositing";
+
     if (!chromiumFlags.isEmpty())
     {
       // Keep whatever the user already put in QTWEBENGINE_CHROMIUM_FLAGS instead of
