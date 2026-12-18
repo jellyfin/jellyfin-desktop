@@ -358,6 +358,13 @@
         "default": false
       },
       {
+        "value": "eglfs_video_plane",
+        "display_name": "Video on a display plane (eglfs)",
+        "help": "With --platform eglfs, the display controller scales and shows decoded video on its own plane, instead of the GPU copying every frame. Avoids dropped frames with 4K or high-frame-rate video on boards like the Raspberry Pi. Needs Hardware Decoding set to Enabled. The plane does no tone mapping, so the server transcodes HDR to SDR. Requires a restart.",
+        "default": false,
+        "platforms": [ "linux" ]
+      },
+      {
         "value": "force_transcode_4k",
         "display_name": "Force Transcode 4K",
         "default": false

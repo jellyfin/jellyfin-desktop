@@ -22,6 +22,10 @@ if(USE_STATIC_MPVQT)
     Qt6::Quick
     ${MPV_LIBRARY}
   )
+  if(USE_EGLFS_VIDEO_PLANE)
+    target_link_libraries(MpvQt PRIVATE Qt6::GuiPrivate)
+    target_compile_definitions(MpvQt PRIVATE MPVQT_HAVE_QPA=1)
+  endif()
   set_target_properties(MpvQt PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     AUTOMOC ON

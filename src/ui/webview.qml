@@ -16,7 +16,8 @@ Window
   minimumWidth: 213
   minimumHeight: 120
   visible: true
-  color: "#000000"
+  // With the eglfs video plane, the video sits on a KMS plane below this window, so the window must not cover it.
+  color: videoPlaneActive ? "transparent" : "#000000"
 
   // Properties previously from KonvergoWindow
   property bool webDesktopMode: true
@@ -298,7 +299,7 @@ Window
     // manually on first launch): the page is then painted opaque white over the mpv video.
     // Changing the color forces Qt WebEngine to send it to the current renderer again.
     // Chromium only accepts fully opaque or fully transparent background colors (anything
-    // else hits a CHECK), so go through opaque black, which is the window color anyway.
+    // else hits a CHECK), so go through opaque black.
     function reapplyTransparentBackground()
     {
       web.backgroundColor = "#000000";
