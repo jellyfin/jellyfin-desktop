@@ -63,6 +63,9 @@ pub struct Player {
     /// mpv.conf of the user's had a say in them.
     default_scaling: Vec<(&'static str, String)>,
     has_mpv_conf: bool,
+    /// Efficient scaling and HDR in use: no frame blending on top of it.
+    light: AtomicBool,
+    last_health: Mutex<std::time::Instant>,
     /// Top-level window handle (for display lookups).
     pub window_hwnd: std::sync::atomic::AtomicIsize,
 }
@@ -150,6 +153,8 @@ impl Player {
             sent_config: Mutex::default(),
             default_scaling,
             has_mpv_conf: mpv_conf.is_some_and(|p| p.exists()),
+            light: AtomicBool::new(false),
+            last_health: Mutex::new(std::time::Instant::now()),
             window_hwnd: std::sync::atomic::AtomicIsize::new(window as isize),
         });
 
@@ -245,6 +250,7 @@ impl Player {
             pb.current_subtitle_stream = subtitle;
         }
         self.update_video_configuration();
+        self.update_frame_blending();
 
         let extra = logic::loadfile_options(options, metadata);
 
@@ -255,6 +261,25 @@ impl Player {
         self.emit("onMetaData", (jf_meta.clone(), base_url.clone()));
         if jf_meta.is_object() {
             crate::artwork::request(self.app.clone(), jf_meta, url.to_string(), base_url);
+        }
+    }
+
+    /// Smooth motion for video whose frame rate doesn't fit the screen's
+    /// (see `logic::blend_frames`). A user's own mpv.conf decides instead.
+    fn update_frame_blending(&self) {
+        // A sync mode chosen in the settings, or an mpv.conf, decides instead.
+        let chosen_sync = self.settings.lock().string(settings::SECTION_VIDEO, "sync_mode") != "audio";
+        if self.has_mpv_conf || chosen_sync {
+            return;
+        }
+        let fps = self.playback.lock().media_frame_rate;
+        let screen_hz = self.mpv.get_property::<f64>("display-fps").unwrap_or(0.0);
+        let blend = logic::blend_frames(fps, screen_hz) && !self.light.load(Ordering::Relaxed);
+        debug!("frame blending {blend} for {fps} fps on a {screen_hz} Hz screen");
+        self.set("video-sync", if blend { "display-resample" } else { "audio" });
+        self.set("interpolation", blend);
+        if blend {
+            self.set("tscale", "oversample");
         }
     }
 
@@ -518,7 +543,10 @@ impl Player {
         batch.set("deinterlace", if deinterlace { "yes" } else { "no" });
 
         let scaling = s.string(settings::SECTION_VIDEO, "scaling");
-        if logic::efficient_scaling(&scaling, crate::power::has_battery(), self.has_mpv_conf) {
+        let weak_gpu = crate::gpu::primary().is_some_and(|a| logic::weak_gpu(a.dedicated_mb, a.software));
+        let light = logic::efficient_scaling(&scaling, crate::power::has_battery(), weak_gpu, self.has_mpv_conf);
+        self.light.store(light, Ordering::Relaxed);
+        if light {
             for (name, value) in logic::EFFICIENT_SCALING {
                 batch.set(name, value);
             }
@@ -752,6 +780,32 @@ impl Player {
     }
 
     // ---- debug info --------------------------------------------------------
+
+    /// Every 30 s of playback, one log line on how smoothly frames are shown,
+    /// so a run on a real device says why it stutters. Counts are since the
+    /// file started.
+    pub fn log_health(&self) {
+        let mut last = self.last_health.lock();
+        if last.elapsed() < std::time::Duration::from_secs(30) {
+            return;
+        }
+        *last = std::time::Instant::now();
+        drop(last);
+        let p = |name: &str| self.get_string(name).unwrap_or_else(|| "-".into());
+        info!(
+            "playback health: dropped={} late={} mistimed={} decoder-dropped={} fps={} screen={}Hz hwdec={} light={} blending={} gpu={}",
+            p("frame-drop-count"),
+            p("vo-delayed-frame-count"),
+            p("mistimed-frame-count"),
+            p("decoder-frame-drop-count"),
+            p("estimated-vf-fps"),
+            p("display-fps"),
+            p("hwdec-current"),
+            self.light.load(Ordering::Relaxed),
+            p("interpolation"),
+            crate::gpu::primary().map_or("-".into(), |a| format!("{} ({} MB)", a.name, a.dedicated_mb)),
+        );
+    }
 
     /// One-line snapshot of why playback may be stalling.
     pub fn stall_diagnostics(&self) -> String {

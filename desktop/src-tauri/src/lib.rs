@@ -10,6 +10,7 @@ mod logging;
 mod media_keys;
 mod player;
 mod power;
+mod gpu;
 mod profiles;
 mod settings;
 mod shell;

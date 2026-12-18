@@ -294,6 +294,7 @@ fn handle_property(player: &Player, t: &mut Tracker, id: u64, data: Prop<'_>) ->
                 if let Some(ms) = t.position_update(pos, std::time::Instant::now()) {
                     emit(player, "positionUpdate", (ms,));
                 }
+                player.log_health();
             }
             false
         }

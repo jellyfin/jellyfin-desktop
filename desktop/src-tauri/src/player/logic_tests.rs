@@ -178,9 +178,31 @@ fn audio_devices() {
 
 #[test]
 fn efficient_scaling_is_automatic_only_on_battery_powered_computers() {
-    assert!(efficient_scaling("auto", true, false));
-    assert!(!efficient_scaling("auto", false, false));
-    assert!(!efficient_scaling("auto", true, true));
-    assert!(efficient_scaling("efficient", false, true));
-    assert!(!efficient_scaling("high", true, false));
+    assert!(efficient_scaling("auto", true, false, false));
+    assert!(efficient_scaling("auto", false, true, false));
+    assert!(!efficient_scaling("auto", false, false, false));
+    assert!(!efficient_scaling("auto", true, true, true));
+    assert!(efficient_scaling("efficient", false, false, true));
+    assert!(!efficient_scaling("high", true, true, false));
+}
+
+#[test]
+fn frames_are_blended_only_when_the_screen_rate_does_not_fit() {
+    assert!(blend_frames(23.976, 59.94));
+    assert!(blend_frames(25.0, 60.0));
+    assert!(!blend_frames(23.976, 119.88));
+    assert!(!blend_frames(23.976, 23.976));
+    assert!(!blend_frames(29.97, 59.94));
+    assert!(!blend_frames(59.94, 60.0));
+    assert!(!blend_frames(0.0, 60.0));
+    assert!(!blend_frames(24.0, 0.0));
+}
+
+#[test]
+fn shared_memory_and_software_graphics_count_as_weak() {
+    assert!(weak_gpu(128, false));
+    assert!(weak_gpu(512, false));
+    assert!(weak_gpu(8192, true));
+    assert!(!weak_gpu(12288, false));
+    assert!(!weak_gpu(1024, false));
 }
