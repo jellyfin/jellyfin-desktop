@@ -92,12 +92,6 @@ static void preinitQt()
   QCoreApplication::setApplicationName(Names::DataName());
   QCoreApplication::setApplicationVersion(Version::GetVersionString());
   QCoreApplication::setOrganizationDomain("jellyfin.org");
-
-#ifdef Q_OS_WIN32
-  // Qt 6 uses desktop OpenGL by default on Windows
-  // AA_UseOpenGLES and AA_UseDesktopOpenGL are deprecated and ignored
-  // No need to set any attributes
-#endif
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -398,13 +392,7 @@ int main(int argc, char *argv[])
     Log::Init();
 
     auto scale = parser.value("scale-factor");
-    if (scale.isEmpty() || scale == "auto")
-    {
-#if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-      QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-#endif
-    }
-    else if (scale != "none")
+    if (!scale.isEmpty() && scale != "auto" && scale != "none")
     {
       qputenv("QT_SCALE_FACTOR", scale.toUtf8());
     }
