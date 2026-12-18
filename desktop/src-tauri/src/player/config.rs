@@ -38,6 +38,15 @@ impl From<bool> for PropValue {
 }
 
 /// Options in the order they are to be set; a later entry wins.
+/// mpv's answer to a name it doesn't know. Option names change between mpv
+/// releases, and setting one that no longer exists silently does nothing, so
+/// that is worth a warning; other failures can be passing (e.g. no file yet).
+pub fn is_unknown_name(error: &libmpv2::Error) -> bool {
+    matches!(error, libmpv2::Error::Raw(code)
+        if *code == libmpv2_sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND
+            || *code == libmpv2_sys::mpv_error_MPV_ERROR_OPTION_NOT_FOUND)
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Batch(pub Vec<(String, PropValue)>);
 

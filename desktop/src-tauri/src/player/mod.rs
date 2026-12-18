@@ -178,8 +178,10 @@ impl Player {
             PropValue::Float(v) => self.mpv.set_property(name, *v),
             PropValue::Bool(v) => self.mpv.set_property(name, *v),
         };
-        if let Err(e) = result {
-            debug!("mpv set {name}={value:?} failed: {e}");
+        match result {
+            Err(e) if config::is_unknown_name(&e) => warn!("mpv has no setting {name}; {value:?} was not applied"),
+            Err(e) => debug!("mpv set {name}={value:?} failed: {e}"),
+            Ok(()) => {}
         }
     }
 

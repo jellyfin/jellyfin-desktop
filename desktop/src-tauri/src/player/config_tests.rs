@@ -41,3 +41,13 @@ fn invalidate_forces_a_resend() {
     sent.invalidate();
     assert!(sent.update(&batch()));
 }
+
+#[test]
+fn only_unknown_names_count_as_unknown() {
+    use libmpv2::Error;
+    use libmpv2_sys as sys;
+    assert!(is_unknown_name(&Error::Raw(sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND)));
+    assert!(is_unknown_name(&Error::Raw(sys::mpv_error_MPV_ERROR_OPTION_NOT_FOUND)));
+    assert!(!is_unknown_name(&Error::Raw(sys::mpv_error_MPV_ERROR_PROPERTY_UNAVAILABLE)));
+    assert!(!is_unknown_name(&Error::Raw(sys::mpv_error_MPV_ERROR_INVALID_PARAMETER)));
+}
