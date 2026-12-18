@@ -555,7 +555,9 @@ impl Player {
         match disk_budget {
             Some((dir, budget)) => {
                 if let Some(d) = dir.to_str() {
-                    batch.set("cache-dir", d);
+                    // The old name, `cache-dir`, is ignored by current mpv, which
+                    // then keeps the whole budget in memory.
+                    batch.set("demuxer-cache-dir", d);
                 }
                 batch.set("cache-on-disk", "yes");
                 let (max, back) = logic::disk_cache_bytes(budget);
