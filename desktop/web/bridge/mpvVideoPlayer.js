@@ -956,9 +956,45 @@
         };
         categories.push(audioCategory);
 
-        return Promise.resolve({
-            categories: categories
-        });
+        return this.addPlaybackHealth(videoCategory).then(() => ({ categories: categories }));
+    }
+
+    /**
+     * @private
+     * Live numbers for the Playback Info card, which jellyfin-web asks for
+     * about once a second: how smoothly frames reach the screen and why.
+     */
+    async addPlaybackHealth(category) {
+        const names = ['frame-drop-count', 'vo-delayed-frame-count', 'decoder-frame-drop-count', 'estimated-vf-fps',
+            'display-fps', 'hwdec-current', 'interpolation', 'current-vo', 'width', 'height', 'osd-width', 'osd-height',
+            'demuxer-cache-duration', 'vf'];
+        let values;
+        try {
+            values = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await window.api.player.getProperty(n)])));
+        } catch (e) {
+            return;
+        }
+        const num = (n) => Number(values[n]) || 0;
+        const add = (label, value) => category.stats.push({ label, value });
+
+        // Drops per minute over the last few refreshes, so a bad stretch shows now.
+        const now = performance.now();
+        const dropped = num('frame-drop-count') + num('decoder-frame-drop-count');
+        const history = (this._dropHistory || []).filter(([t]) => now - t < 10000);
+        if (history.length && dropped < history[history.length - 1][1]) history.length = 0; // a new file
+        history.push([now, dropped]);
+        this._dropHistory = history;
+        const [t0, d0] = history[0];
+        const perMinute = now - t0 > 1500 ? Math.round((dropped - d0) * 60000 / (now - t0)) : 0;
+
+        add('Dropped frames', `${dropped} (${perMinute} per minute now)`);
+        add('Late frames', String(num('vo-delayed-frame-count')));
+        add('Frame rate', `${num('estimated-vf-fps').toFixed(3)} fps on a ${Math.round(num('display-fps'))} Hz screen`);
+        add('Frame blending', values.interpolation === 'yes' ? 'on' : 'off');
+        add('Decoding', values['hwdec-current'] && values['hwdec-current'] !== 'no' ? `hardware (${values['hwdec-current']})` : 'software');
+        add('Picture', `${num('width')}x${num('height')} drawn at ${num('osd-width')}x${num('osd-height')}`);
+        add('Renderer', values['current-vo'] + (/scale=/.test(values.vf || '') ? ', reduced-size HDR' : ''));
+        add('Buffered', `${num('demuxer-cache-duration').toFixed(0)} s`);
     }
 
     getSupportedAspectRatios() {

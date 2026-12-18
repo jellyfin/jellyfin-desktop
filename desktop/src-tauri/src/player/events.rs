@@ -249,6 +249,7 @@ fn handle_hook(player: &Player, hook: u64, id: u64) {
             }
         }
         HOOK_ON_PRELOADED => {
+            player.prepare_video();
             let (sub, audio) = {
                 let pb = player.playback.lock();
                 (pb.current_subtitle_stream.clone(), pb.current_audio_stream.clone())

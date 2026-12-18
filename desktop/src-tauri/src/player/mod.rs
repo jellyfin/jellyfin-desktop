@@ -81,7 +81,9 @@ impl Player {
             // These two are required for embedding; everything else is best effort
             // (options come and go between mpv releases).
             init.set_option("wid", wid as i64)?;
-            init.set_option("vo", "gpu-next,gpu")?;
+            let weak_gpu = crate::gpu::primary().is_some_and(|a| logic::weak_gpu(a.dedicated_mb, a.software));
+            let scaling = settings.lock().string(settings::SECTION_VIDEO, "scaling");
+            init.set_option("vo", logic::video_output(weak_gpu, &scaling))?;
             let opt = |name: &str, value: &str| {
                 if let Err(e) = init.set_option(name, value) {
                     warn!("mpv option {name}={value} rejected: {e}");
@@ -250,7 +252,7 @@ impl Player {
             pb.current_subtitle_stream = subtitle;
         }
         self.update_video_configuration();
-        self.update_frame_blending();
+        self.update_frame_blending(false);
 
         let extra = logic::loadfile_options(options, metadata);
 
@@ -266,7 +268,9 @@ impl Player {
 
     /// Smooth motion for video whose frame rate doesn't fit the screen's
     /// (see `logic::blend_frames`). A user's own mpv.conf decides instead.
-    fn update_frame_blending(&self) {
+    /// `reduced`: the light-mode filters of `prepare_video` are in place, which
+    /// leaves weak graphics enough room to blend.
+    pub fn update_frame_blending(&self, reduced: bool) {
         // A sync mode chosen in the settings, or an mpv.conf, decides instead.
         let chosen_sync = self.settings.lock().string(settings::SECTION_VIDEO, "sync_mode") != "audio";
         if self.has_mpv_conf || chosen_sync {
@@ -274,7 +278,7 @@ impl Player {
         }
         let fps = self.playback.lock().media_frame_rate;
         let screen_hz = self.mpv.get_property::<f64>("display-fps").unwrap_or(0.0);
-        let blend = logic::blend_frames(fps, screen_hz) && !self.light.load(Ordering::Relaxed);
+        let blend = logic::blend_frames(fps, screen_hz) && (reduced || !self.light.load(Ordering::Relaxed));
         debug!("frame blending {blend} for {fps} fps on a {screen_hz} Hz screen");
         self.set("video-sync", if blend { "display-resample" } else { "audio" });
         self.set("interpolation", blend);
@@ -780,6 +784,26 @@ impl Player {
     }
 
     // ---- debug info --------------------------------------------------------
+
+    /// Once the file is open and its size known: the light-mode filters for
+    /// 4K, and frame blending if they make room for it.
+    pub fn prepare_video(&self) {
+        if self.has_mpv_conf {
+            return;
+        }
+        let count = self.get_string("track-list/count").and_then(|c| c.parse::<i64>().ok()).unwrap_or(0);
+        let width = (0..count)
+            .find(|i| self.get_string(&format!("track-list/{i}/type")).as_deref() == Some("video"))
+            .and_then(|i| self.get_string(&format!("track-list/{i}/demux-w")))
+            .and_then(|w| w.parse::<i64>().ok())
+            .unwrap_or(0);
+        let filters = logic::light_video_filters(self.light.load(Ordering::Relaxed), width);
+        self.set("vf", filters);
+        if !filters.is_empty() {
+            info!("light mode for {width} px video: {filters}");
+            self.update_frame_blending(true);
+        }
+    }
 
     /// Every 30 s of playback, one log line on how smoothly frames are shown,
     /// so a run on a real device says why it stutters. Counts are since the

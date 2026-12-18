@@ -206,3 +206,19 @@ fn shared_memory_and_software_graphics_count_as_weak() {
     assert!(!weak_gpu(12288, false));
     assert!(!weak_gpu(1024, false));
 }
+
+#[test]
+fn weak_graphics_get_the_older_renderer_unless_high_quality_is_chosen() {
+    assert_eq!(video_output(true, "auto"), "gpu");
+    assert_eq!(video_output(true, "efficient"), "gpu");
+    assert_eq!(video_output(true, "high"), "gpu-next,gpu");
+    assert_eq!(video_output(false, "auto"), "gpu-next,gpu");
+}
+
+#[test]
+fn only_4k_in_light_mode_gets_the_reduced_size_filters() {
+    assert_eq!(light_video_filters(true, 3840), "format=dolbyvision=no,d3d11vpp=scale=0.5");
+    assert_eq!(light_video_filters(true, 1920), "");
+    assert_eq!(light_video_filters(false, 3840), "");
+    assert_eq!(light_video_filters(true, 0), "");
+}

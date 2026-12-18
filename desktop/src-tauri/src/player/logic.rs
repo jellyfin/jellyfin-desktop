@@ -56,7 +56,7 @@ pub fn hwdec_options(setting: &str) -> (&'static str, &'static str) {
 /// The scaler options of the "efficient" `video.scaling` mode. Measured against
 /// mpv's defaults at 1920x1080 output: 0.14 instead of 2.9 ms of GPU time per
 /// 4K frame and 0.14 instead of 0.60 ms per 1080p frame.
-pub const EFFICIENT_SCALING: [(&str, &str); 5] = [
+pub const EFFICIENT_SCALING: [(&str, &str); 8] = [
     ("cscale", "bilinear"),
     ("dscale", "bilinear"),
     ("correct-downscaling", "no"),
@@ -64,7 +64,33 @@ pub const EFFICIENT_SCALING: [(&str, &str); 5] = [
     // Measuring each HDR frame's brightness is a compute pass per frame, the
     // most costly part of showing HDR on an SDR screen.
     ("hdr-compute-peak", "no"),
+    ("tone-mapping", "hable"),
+    ("deband", "no"),
+    ("dither-depth", "no"),
 ];
+
+/// mpv's video output. The older `gpu` renderer is much cheaper on weak
+/// graphics; measured on an Intel UHD 620 it is what leaves room for frame
+/// blending at 4K. "High quality" keeps the newer one everywhere.
+pub fn video_output(weak_gpu: bool, scaling: &str) -> &'static str {
+    if weak_gpu && scaling != "high" {
+        "gpu"
+    } else {
+        "gpu-next,gpu"
+    }
+}
+
+/// Filters that cut the per-frame work for 4K video in light mode: skip the
+/// Dolby Vision layer (profile 8 files carry a plain HDR10 picture) and let
+/// the GPU's video unit halve the frame before the costly HDR conversion. The
+/// final upscale to the screen is the cheap bilinear one. Empty: none.
+pub fn light_video_filters(light: bool, video_width: i64) -> &'static str {
+    if light && video_width >= 3000 {
+        "format=dolbyvision=no,d3d11vpp=scale=0.5"
+    } else {
+        ""
+    }
+}
 
 /// A graphics chip that shares the computer's memory (Intel UHD and the like)
 /// or renders in software has little power to spare for video at 4K.
