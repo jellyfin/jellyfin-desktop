@@ -39,3 +39,8 @@ target_link_libraries(test_displaymanager jmp_core Qt6::Test)
 target_include_directories(test_displaymanager PRIVATE ${TEST_INCLUDE_DIRS})
 target_compile_definitions(test_displaymanager PRIVATE ${TEST_COMPILE_DEFS})
 add_test(NAME test_displaymanager COMMAND test_displaymanager)
+
+add_executable(test_powercomponent test_powercomponent.cpp)
+target_link_libraries(test_powercomponent jmp_core Qt6::Test)
+target_include_directories(test_powercomponent PRIVATE ${TEST_INCLUDE_DIRS})
+add_test(NAME test_powercomponent COMMAND test_powercomponent)

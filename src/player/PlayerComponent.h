@@ -70,7 +70,7 @@ public:
   Q_INVOKABLE void notifyQueueChange(bool canNext, bool canPrevious);
   Q_INVOKABLE void notifyPlaybackStop(bool isNavigating);
   Q_INVOKABLE void notifyDurationChange(qint64 durationMs);
-  Q_INVOKABLE void notifyPlaybackState(const QString& state);
+  Q_INVOKABLE void notifyPlaybackState(const QString& state, bool isVideo);
   Q_INVOKABLE void notifyPosition(qint64 positionMs);
   Q_INVOKABLE void notifySeek(qint64 positionMs);
   Q_INVOKABLE void notifyMetadata(const QVariantMap& metadata);
@@ -219,7 +219,7 @@ Q_SIGNALS:
   void queueChanged(bool canNext, bool canPrevious);
   void playbackStopped(bool isNavigating);
   void durationChanged(qint64 durationMs);
-  void playbackStateChanged(const QString& state);
+  void playbackStateChanged(const QString& state, bool isVideo);
   void positionChanged(qint64 positionMs);
   void seekPerformed(qint64 positionMs);
   void metadataChanged(const QVariantMap& metadata);
