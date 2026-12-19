@@ -21,6 +21,13 @@ jobs:
           #   artifact: macos-x86_64
     runs-on: ${{ matrix.runner }}
     steps:
+    - name: Set architecture
+      run: |
+        case "${{ runner.arch }}" in
+          X64)   echo "ARCH=amd64" >> $GITHUB_ENV ;;
+          ARM64) echo "ARCH=arm64" >> $GITHUB_ENV ;;
+          *)     echo "ARCH=${{ runner.arch }}" >> $GITHUB_ENV ;;
+        esac
     - uses: actions/checkout@v7
       with:
         submodules: recursive
@@ -64,3 +71,25 @@ jobs:
       with:
         path: ${{ github.workspace }}/jellyfin-desktop-*.dmg
         archive: false
+    - name: "Upload artifacts to repository server"
+      uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+      with:
+        host: "${{ secrets.REPO_HOST }}"
+        username: "${{ secrets.REPO_USER }}"
+        key: "${{ secrets.REPO_KEY }}"
+        source: "${{ github.workspace }}/jellyfin-desktop-*.dmg"
+        strip_components: 2
+        target: "/srv/incoming/client/jellyfin-desktop/macos/latest-unstable/${{ env.ARCH }/"
+    - name: "Move artifacts into repository"
+      uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+      with:
+        host: "${{ secrets.REPO_HOST }}"
+        username: "${{ secrets.REPO_USER }}"
+        key: "${{ secrets.REPO_KEY }}"
+        debug: false
+        script: |
+          set -e
+          export BASEDIR="/srv/repository/main/client/desktop/macos"
+          sudo mkdir -p ${BASEDIR}/latest-unstable/${{ env.ARCH }/ || exit 1
+          sudo mv -t ${BASEDIR}/latest-unstable/${{ env.ARCH }/ /srv/incoming/client/jellyfin-desktop/macos/latest-unstable/${{ env.ARCH }/* || exit 1
+
