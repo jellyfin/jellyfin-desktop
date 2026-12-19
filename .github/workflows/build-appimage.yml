@@ -55,5 +55,5 @@ jobs:
         script: |
           set -e
           export BASEDIR="/srv/repository/main/client/desktop/linux"
-          sudo mkdir -p ${BASEDIR}/latest-unstable/${{ env.ARCH }/ || exit 1
-          sudo mv -t ${BASEDIR}/latest-unstable/${{ env.ARCH }/ /srv/incoming/client/jellyfin-desktop/linux/latest-unstable/${{ env.ARCH }/* || exit 1
+          sudo mkdir -p ${BASEDIR}/latest-unstable/${{ env.ARCH }}/ || exit 1
+          sudo mv -t ${BASEDIR}/latest-unstable/${{ env.ARCH }}/ /srv/incoming/client/jellyfin-desktop/linux/latest-unstable/${{ env.ARCH }}/* || exit 1
