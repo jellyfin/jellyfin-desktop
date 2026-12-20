@@ -44,6 +44,9 @@ public:
 
   Q_INVOKABLE void checkServerConnectivity(QString url);
   Q_INVOKABLE void cancelServerConnectivity();
+  // Before the web client is loaded from another server
+  Q_INVOKABLE void resetConnections();
+  Q_SIGNAL void connectionsReset();
   Q_SIGNAL void serverConnectivityResult(QString url, bool success, QString result);
 
   static QString extractBaseUrl(const QString& url);

@@ -15,6 +15,8 @@ const remap = {
 
 class inputPlugin {
     constructor({ inputManager, playbackManager }) {
+        // For serverSwitch.js, to stop the playback before leaving a server
+        window.jmpPlaybackManager = playbackManager;
         this.name = 'Input Plugin';
         this.type = 'input';
         this.id = 'inputPlugin';

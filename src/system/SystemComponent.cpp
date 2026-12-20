@@ -338,6 +338,17 @@ void SystemComponent::resolveUrl(const QString& url, std::function<void(const QS
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
+void SystemComponent::resetConnections()
+{
+  qInfo() << "Server switch: closing the idle connections of the app";
+
+  // Idle connections keep the old server and TLS setup; the page reload handles the web view
+  m_networkManager->clearConnectionCache();
+
+  emit connectionsReset();
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
 void SystemComponent::checkServerConnectivity(QString url)
 {
   // A different URL starts a new attempt sequence with a fresh deadline.
@@ -666,7 +677,8 @@ QString SystemComponent::getNativeShellScript()
     ":/web-client/extension/inputPlugin.js",
     ":/web-client/extension/updatePlugin.js",
     ":/web-client/extension/connectivityHelper.js",
-    ":/web-client/extension/nativeshell.js"
+    ":/web-client/extension/nativeshell.js",
+    ":/web-client/extension/serverSwitch.js"
   };
 
   cachedScript = jmpInfoDeclaration;

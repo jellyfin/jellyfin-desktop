@@ -290,6 +290,12 @@ Window
       }
 
       web.profile.userScripts.collection = [ nativeshell ];
+
+      // About to load the web client from another server
+      components.system.connectionsReset.connect(function() {
+        // The player has its own connection to the old server
+        components.player.stop();
+      })
     }
 
     // The cross-origin navigation from the bundled find-webclient page to the server web
