@@ -43,7 +43,7 @@ jobs:
         username: "${{ secrets.REPO_USER }}"
         key: "${{ secrets.REPO_KEY }}"
         source: "${{ github.workspace }}/output/jellyfin-desktop-*.AppImage"
-        strip_components: 5
+        strip_components: 6
         target: "/srv/incoming/client/jellyfin-desktop/linux/latest-unstable/${{ env.ARCH }}/"
     - name: "Move artifacts into repository"
       uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
