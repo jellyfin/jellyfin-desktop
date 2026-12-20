@@ -80,9 +80,9 @@ const startConnecting = async (server) => {
     if (!server) {
         return;
     }
-    if (!/^https?:\/\//i.test(server)) {
-        server = 'http://' + server;
-    }
+    const requestedServer = server;
+    const candidates = window.jmpGetServerCandidates(server);
+    server = candidates[0];
     address.value = server;
 
     isConnecting = true;
@@ -101,10 +101,20 @@ const startConnecting = async (server) => {
     document.addEventListener('keydown', cancelOnEscape);
     showStatus('Connecting to ' + server + '…');
 
-    const result = await tryConnect(server);
+    let result = { success: false };
+    for (const candidate of candidates) {
+        if (!isConnecting) {
+            return;
+        }
+        if (candidate !== server) {
+            address.value = candidate;
+            showStatus('Connecting to ' + candidate + '…');
+        }
 
-    if (result.success) {
-        return;
+        result = await tryConnect(candidate);
+        if (result.success || !isConnecting) {
+            return;
+        }
     }
 
     // Cancelled while waiting; cancelConnection() already restored the form.
@@ -113,7 +123,7 @@ const startConnecting = async (server) => {
     }
 
     restoreForm();
-    showStatus('Unable to connect to ' + server + (result.error ? '\n' + result.error : ''), true);
+    showStatus('Unable to connect to ' + requestedServer + (result.error ? '\n' + result.error : ''), true);
 };
 
 const cancelConnection = () => {
