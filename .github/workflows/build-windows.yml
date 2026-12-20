@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - artifact: windows-x64
+          - artifact: jellyfin-desktop-windows-x64
             qt_arch: win64_msvc2022_64
             mpv_arch: x86_64-v3
             mpv_arch_fallback: x86_64
@@ -28,7 +28,7 @@ jobs:
             vcvars: vcvars64.bat
             machine: X64
           # ARM64 disabled - requires qt webengine builds
-          # - artifact: windows-arm64
+          # - artifact: jellyfin-desktop-windows-arm64
           #   qt_arch: win64_msvc2022_arm64
           #   mpv_arch: aarch64
           #   mpv_arch_fallback: ""
@@ -37,14 +37,6 @@ jobs:
           #   machine: ARM64
     runs-on: windows-latest
     steps:
-    - name: Set architecture
-      run: |
-        case "${{ runner.arch }}" in
-          X64)   echo "ARCH=amd64" >> $GITHUB_ENV ;;
-          ARM64) echo "ARCH=arm64" >> $GITHUB_ENV ;;
-          *)     echo "ARCH=${{ runner.arch }}" >> $GITHUB_ENV ;;
-        esac
-      shell: bash
     - uses: actions/checkout@v7
       with:
         submodules: recursive
@@ -124,25 +116,3 @@ jobs:
       with:
         path: ${{ github.workspace }}/build/jellyfin-desktop-windows-*-portable.zip
         archive: false
-    - name: "Upload artifacts to repository server"
-      uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
-      with:
-        host: "${{ secrets.REPO_HOST }}"
-        username: "${{ secrets.REPO_USER }}"
-        key: "${{ secrets.REPO_KEY }}"
-        source: ${{ github.workspace }}/build/jellyfin-desktop-windows-*.*
-        strip_components: 5
-        target: "/srv/incoming/client/jellyfin-desktop/windows/latest-unstable/${{ env.ARCH }}/"
-    - name: "Move artifacts into repository"
-      uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
-      with:
-        host: "${{ secrets.REPO_HOST }}"
-        username: "${{ secrets.REPO_USER }}"
-        key: "${{ secrets.REPO_KEY }}"
-        debug: false
-        script: |
-          set -e
-          export BASEDIR="/srv/repository/main/client/desktop/windows"
-          sudo mkdir -p ${BASEDIR}/latest-unstable/${{ env.ARCH }}/ || exit 1
-          sudo mv -t ${BASEDIR}/latest-unstable/${{ env.ARCH }}/ /srv/incoming/client/jellyfin-desktop/windows/latest-unstable/${{ env.ARCH }}/* || exit 1
-
