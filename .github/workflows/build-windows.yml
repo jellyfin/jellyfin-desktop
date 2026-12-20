@@ -44,6 +44,7 @@ jobs:
           ARM64) echo "ARCH=arm64" >> $GITHUB_ENV ;;
           *)     echo "ARCH=${{ runner.arch }}" >> $GITHUB_ENV ;;
         esac
+      shell: bash
     - uses: actions/checkout@v7
       with:
         submodules: recursive
@@ -130,7 +131,7 @@ jobs:
         username: "${{ secrets.REPO_USER }}"
         key: "${{ secrets.REPO_KEY }}"
         source: ${{ github.workspace }}/build/jellyfin-desktop-windows-*.*
-        strip_components: 2
+        strip_components: 5
         target: "/srv/incoming/client/jellyfin-desktop/windows/latest-unstable/${{ env.ARCH }}/"
     - name: "Move artifacts into repository"
       uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
