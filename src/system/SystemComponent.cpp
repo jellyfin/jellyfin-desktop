@@ -423,6 +423,7 @@ void SystemComponent::checkServerConnectivity(QString url)
 
       bool success = false;
       QString error;
+      QString id;
       if (timedOut) {
         error = QStringLiteral("Connection timed out");
         qWarning() << "checkServerConnectivity: timed out";
@@ -431,6 +432,7 @@ void SystemComponent::checkServerConnectivity(QString url)
         QJsonDocument doc = QJsonDocument::fromJson(data);
         if (doc.isObject() && doc.object().contains("Id") && !doc.object()["Id"].toString().isEmpty()) {
           success = true;
+          id = doc.object()["Id"].toString();
         } else {
           error = QStringLiteral("Received an invalid response from the server");
           qWarning() << "checkServerConnectivity: invalid response";
@@ -444,7 +446,7 @@ void SystemComponent::checkServerConnectivity(QString url)
         m_connectivityRetryTimer->stop();
         m_pendingConnectivityUrl.clear();
         m_connectivityDeadline.invalidate();
-        emit serverConnectivityResult(url, true, fullResolvedUrl);
+        emit serverConnectivityResult(url, true, fullResolvedUrl, id);
       } else {
         handleConnectivityFailure(url, error);
       }
@@ -475,7 +477,7 @@ void SystemComponent::handleConnectivityFailure(const QString& url, const QStrin
   m_connectivityRetryTimer->stop();
   m_pendingConnectivityUrl.clear();
   m_connectivityDeadline.invalidate();
-  emit serverConnectivityResult(url, false, error);
+  emit serverConnectivityResult(url, false, error, QString());
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////

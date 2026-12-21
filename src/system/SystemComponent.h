@@ -47,7 +47,11 @@ public:
   // Before the web client is loaded from another server
   Q_INVOKABLE void resetConnections();
   Q_SIGNAL void connectionsReset();
-  Q_SIGNAL void serverConnectivityResult(QString url, bool success, QString result);
+  // id: the one /System/Info/Public reported
+  Q_SIGNAL void serverConnectivityResult(QString url, bool success, QString result, QString id);
+  // A page's server list; webview.qml decides what to keep
+  Q_INVOKABLE void reportServers(const QString& servers) { emit serversReported(servers); }
+  Q_SIGNAL void serversReported(const QString& servers);
 
   static QString extractBaseUrl(const QString& url);
   void resolveUrl(const QString& url, std::function<void(const QString&, const QString&)> callback);

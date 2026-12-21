@@ -1,45 +1,148 @@
-// jellyfin-web can switch to another server inside the page. The app follows the switch:
-// it checks the new server like on first connect, stops the playback, closes the idle
-// connections of the app and loads the web client again. Loading the page again closes its
-// WebSocket and its requests to the old server.
+// Follow jellyfin-web's in-page server switch by loading the new server's own web client.
+// The app keeps the server list; tokens stay in each origin's storage.
 (() => {
     const credentialsKey = 'jellyfin_credentials';
     const setItem = Storage.prototype.setItem;
 
-    if (!/^https?:$/.test(location.protocol) || document.contentType !== 'text/html') return;
-
-    // Prefer the address the user typed
-    const addressOf = (server) => server.ManualAddress || server.RemoteAddress || server.LocalAddress;
-    // jellyfin-web keeps its servers and logins in the local storage of the page
-    const readServers = () => {
+    const parse = (text) => {
         try {
-            const servers = JSON.parse(localStorage.getItem(credentialsKey)).Servers;
-            return Array.isArray(servers) ? servers : [];
+            return JSON.parse(text);
         } catch (e) {
-            return [];
+            return null;
         }
     };
-    // jellyfin-web marks a server as used when it connects to it, before the login
+    const originOf = (url) => {
+        try {
+            return new URL(url).origin;
+        } catch (e) {
+            return null;
+        }
+    };
+    // Prefer the address the user typed
+    const addressOf = (server) => server.ManualAddress || server.RemoteAddress || server.LocalAddress;
+    // Like the entries of the app's list
+    const entryOf = (server, address) => ({ Id: server.Id, Name: server.Name, Address: address, Origin: originOf(address) });
+    // Servers sharing an origin (host/a, host/b) share local storage, tokens included
+    const isOwn = (server) => (server.Origin || originOf(addressOf(server))) === location.origin;
+    const baseOf = (url) => {
+        const index = url.pathname.toLowerCase().lastIndexOf('/web');
+        return url.origin + (index >= 0 ? url.pathname.slice(0, index) : url.pathname).replace(/\/+$/, '');
+    };
+    // Where its page is: the origin may follow a redirect, the path stays
+    const pageAddress = (entry) => {
+        const url = new URL(entry.Address);
+        return entry.Origin + baseOf(url).slice(url.origin.length);
+    };
+    // Own server: calls from an https page to its typed http address would be blocked
+    const withoutToken = (entry) => ({ Id: entry.Id, Name: entry.Name, ManualAddress: isOwn(entry) ? pageAddress(entry) : entry.Address, DateLastAccessed: 0 });
+
+    const readCredentials = () => parse(localStorage.getItem(credentialsKey)) || {};
+    const readServers = () => readCredentials().Servers || [];
+    // Original setItem: don't trigger our hook below
+    const writeServers = (servers) => {
+        const credentials = readCredentials();
+        credentials.Servers = servers;
+        setItem.call(localStorage, credentialsKey, JSON.stringify(credentials));
+    };
+
+    // Injected by webview.qml
+    const state = window.jmpServerState;
+    delete window.jmpServerState;
+    if (!/^https?:$/.test(location.protocol) || document.contentType !== 'text/html') return;
+
+    // Empty: never saved. "[]": all servers deleted.
+    let known = parse(state.knownServers);
+
+    const saved = readServers();
+    const firstStart = !known;
+    // No id until jellyfin-web has reached the server
+    const withId = (servers) => servers.filter(server => server.Id);
+    if (firstStart) {
+        known = withId(saved).map(server => entryOf(server, addressOf(server)));
+    }
+    const knownEntry = (id) => known.find(entry => entry.Id === id);
+    // A server that is not in the list was deleted on another page
+    const own = saved.filter(server => isOwn(knownEntry(server.Id) || server) && (!server.Id || knownEntry(server.Id)));
+    for (const entry of known.filter(isOwn)) {
+        const server = own.find(server => server.Id === entry.Id);
+        // First visit after a switch
+        if (!server) {
+            own.push({ ...withoutToken(entry), DateLastAccessed: Date.now() });
+        } else if (originOf(server.ManualAddress) !== location.origin) {
+            // Saved with the typed address before a redirect
+            server.ManualAddress = pageAddress(entry);
+        }
+    }
+    const others = known.filter(entry => !isOwn(entry));
+    // An empty list makes jellyfin-web connect to the page's own server
+    writeServers(own.length ? own.concat(others.map(withoutToken)) : []);
+
+    const settings = async () => {
+        await window.initCompleted;
+        return window.jmpInfo.settings.main;
+    };
+
+    // The app adds new servers and drops missing ones; it never changes a known entry for a page
+    const report = (list) => window.api.system.reportServers(JSON.stringify(list));
+
+    let ownSaved = withId(own).length > 0;
+    const saveKnownServers = async (servers) => {
+        const list = withId(servers).map(server => knownEntry(server.Id) || entryOf(server, addressOf(server)));
+        // Others aren't in this page's list yet
+        if (!own.length) {
+            list.push(...others.filter(entry => !list.some(server => server.Id === entry.Id)));
+        }
+        const hasOwn = list.some(isOwn);
+        const changed = JSON.stringify(list) !== JSON.stringify(known);
+        known = list;
+        const main = await settings();
+        if (changed) {
+            report(list);
+        }
+        if (ownSaved && !hasOwn) {
+            // This page's server was deleted: start elsewhere next time
+            main.userWebClient = list.length ? list[0].Address : '';
+        } else if (!ownSaved && hasOwn && originOf(main.userWebClient) !== location.origin) {
+            // Added again
+            main.userWebClient = list.find(isOwn).Address;
+        }
+        ownSaved = hasOwn;
+    };
+    if (firstStart && known.length) {
+        settings().then(() => report(known));
+    }
+
     const mostRecent = (servers) => servers.reduce((best, server) =>
         (server.DateLastAccessed || 0) > ((best && best.DateLastAccessed) || 0) ? server : best, null);
 
-    let current = (mostRecent(readServers()) || {}).Id;
-    let newest = (mostRecent(readServers()) || {}).DateLastAccessed || 0;
+    let current = (mostRecent(own) || {}).Id;
+    let newest = (mostRecent(own) || {}).DateLastAccessed || 0;
     let attempt = 0;
 
     const switchTo = async (server, previous) => {
         const check = ++attempt;
-        const address = addressOf(server);
+        const address = knownEntry(server.Id).Address;
         console.log("Server switch: checking", address);
+        let resolved, id;
+        const onResult = (url, success, result, serverId) => { if (url === address) id = serverId; };
         try {
             await window.initCompleted;
-            await window.jmpCheckServerConnectivity(address);
+            window.api.system.serverConnectivityResult.connect(onResult);
+            resolved = new URL(await window.jmpCheckServerConnectivity(address));
         } catch (e) {
             console.error("Server switch: connectivity check failed:", e);
             if (check === attempt) current = previous;
             return;
+        } finally {
+            if (window.api) window.api.system.serverConnectivityResult.disconnect(onResult);
         }
         if (check !== attempt) return;
+        // The app keeps the old origin then, so this page would not be the server's own
+        if (resolved.origin !== knownEntry(server.Id).Origin && id !== server.Id) {
+            console.warn("Server switch: staying here,", address, "redirects to another server at", resolved.origin);
+            current = previous;
+            return;
+        }
 
         // Stop through jellyfin-web so the old server gets the report
         const playbackManager = window.jmpPlaybackManager;
@@ -48,22 +151,36 @@
             await new Promise(resolve => setTimeout(resolve, 500));
         }
 
+        // Compare paths too: servers can share an origin
+        const samePage = baseOf(resolved) === baseOf(location);
+        const main = await settings();
+        // Start from this server next time
+        main.userWebClient = address;
+
         await new Promise(resolve => window.api.system.resetConnections(resolve));
-        location.reload();
+        if (samePage) {
+            location.reload();
+        } else {
+            // Keep the old server's page out of the history
+            location.replace(resolved.href);
+        }
     };
 
-    // jellyfin-web saves its list when a server is added, selected or deleted
+    // jellyfin-web writes this on add, select, rename and delete, and on connect before login
     Storage.prototype.setItem = function(key) {
         setItem.apply(this, arguments);
         if (this !== localStorage || key !== credentialsKey) return;
 
-        const server = mostRecent(readServers());
+        const servers = readServers();
+        saveKnownServers(servers);
+
+        const server = mostRecent(servers);
         if (!server || server.DateLastAccessed <= newest) return;
         newest = server.DateLastAccessed;
         if (server.Id === current) return;
         const previous = current;
         current = server.Id;
-        // The first connect of the page is not a switch
-        if (previous) switchTo(server, previous);
+        // Connecting to this page's own server is not a switch
+        if (previous || !isOwn(server)) switchTo(server, previous);
     };
 })();

@@ -550,6 +550,8 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine *engine = Globals::Engine();
 
     Globals::SetContextProperty("components", &ComponentManager::Get().getQmlPropertyMap());
+    // State that only the app writes, like the server list (webview.qml)
+    Globals::SetContextProperty("serverStateFile", QUrl::fromLocalFile(ProfileManager::activeProfile().dataDir("serverState.ini")));
 
     // the only way to detect if QML parsing fails is to hook to this signal and then see
     // if we get a valid object passed to it. Any error messages will be reported on stderr
