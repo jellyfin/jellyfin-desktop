@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QJsonDocument>
+#include <QQuickWebEngineProfile>
 #include <QNetworkRequest>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -346,6 +347,39 @@ void SystemComponent::resetConnections()
   m_networkManager->clearConnectionCache();
 
   emit connectionsReset();
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+void SystemComponent::watchCookies(QObject* profile)
+{
+  // The cookie store can't list cookies, so track them. Only the first call counts.
+  auto* webProfile = qobject_cast<QQuickWebEngineProfile*>(profile);
+  if (m_cookieStore || !webProfile)
+    return;
+  m_cookieStore = webProfile->cookieStore();
+  auto forget = [this](const QNetworkCookie& cookie) {
+    m_cookies.removeIf([&cookie](const QNetworkCookie& other) { return other.hasSameIdentifier(cookie); });
+  };
+  connect(m_cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, forget](const QNetworkCookie& cookie) {
+    forget(cookie);
+    m_cookies.append(cookie);
+  });
+  connect(m_cookieStore, &QWebEngineCookieStore::cookieRemoved, this, forget);
+  m_cookieStore->loadAllCookies();
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+void SystemComponent::deleteCookies(const QString& host)
+{
+  if (!m_cookieStore)
+    return;
+  const QList<QNetworkCookie> cookies = m_cookies;
+  for (const QNetworkCookie& cookie : cookies)
+  {
+    // Host-only: cookies of a parent domain may be used by other servers
+    if (cookie.domain() == host)
+      m_cookieStore->deleteCookie(cookie);
+  }
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////

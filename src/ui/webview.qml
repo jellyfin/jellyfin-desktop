@@ -299,7 +299,7 @@ Window
     property bool clearHistoryAfterLoad: false
 
     // Read by serverSwitch.js before the web channel is up. No login data.
-    readonly property var serverSettings: ["knownServers"]
+    readonly property var serverSettings: ["knownServers", "pendingServerCleanup"]
 
     function setUserScript()
     {
@@ -349,6 +349,7 @@ Window
           clearHistoryAfterLoad = false;
           web.history.clear();
         }
+        originStorage.pageLoaded(String(loadingInfo.url));
         Qt.callLater(reapplyTransparentBackground);
       }
       else if (loadingInfo.status == WebEngineView.LoadFailedStatus)
@@ -485,6 +486,8 @@ Window
     id: serverState
     location: serverStateFile
     property string knownServers
+    property string pendingServerCleanup
+    property bool clearWebCachesAtStart
 
     Component.onCompleted:
     {
@@ -544,6 +547,14 @@ Window
       });
       knownServers = JSON.stringify(list);
     }
+  }
+
+  OriginStorage
+  {
+    id: originStorage
+    profile: web.profile
+    webView: web
+    store: serverState
   }
 
   Labs.SystemTrayIcon {

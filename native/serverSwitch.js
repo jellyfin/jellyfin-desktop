@@ -45,13 +45,48 @@
         setItem.call(localStorage, credentialsKey, JSON.stringify(credentials));
     };
 
+    // Also run in OriginStorage.qml's hidden page
+    window.jmpForgetServer = async (serverId, keepOrigin) => {
+        if (keepOrigin) {
+            const servers = readServers();
+            const server = servers.find(entry => entry.Id === serverId) || {};
+            for (const key of Object.keys(localStorage)) {
+                if (key.includes(serverId) || (server.UserId && key.includes(server.UserId))) {
+                    localStorage.removeItem(key);
+                }
+            }
+            writeServers(servers.filter(entry => entry.Id !== serverId));
+            return;
+        }
+        localStorage.clear();
+        for (const cookie of document.cookie.split(';')) {
+            document.cookie = cookie.split('=')[0] + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+        }
+        for (const database of (indexedDB.databases ? await indexedDB.databases() : [])) {
+            indexedDB.deleteDatabase(database.name);
+        }
+        // Secure origins only
+        for (const name of (window.caches ? await caches.keys() : [])) {
+            await caches.delete(name);
+        }
+        // getRegistrations() throws in the hidden page. main.cpp clears them at next start.
+        if (navigator.serviceWorker && location.pathname !== '/jellyfin-desktop-storage') {
+            for (const worker of await navigator.serviceWorker.getRegistrations()) {
+                await worker.unregister();
+            }
+        }
+    };
+
     // Injected by webview.qml
     const state = window.jmpServerState;
     delete window.jmpServerState;
     if (!/^https?:$/.test(location.protocol) || document.contentType !== 'text/html') return;
+    if (location.pathname === '/jellyfin-desktop-storage') return;
 
     // Empty: never saved. "[]": all servers deleted.
     let known = parse(state.knownServers);
+    // Deleted servers not cleaned up yet
+    const deleted = parse(state.pendingServerCleanup) || [];
 
     const saved = readServers();
     const firstStart = !known;
@@ -61,8 +96,14 @@
         known = withId(saved).map(server => entryOf(server, addressOf(server)));
     }
     const knownEntry = (id) => known.find(entry => entry.Id === id);
-    // A server that is not in the list was deleted on another page
-    const own = saved.filter(server => isOwn(knownEntry(server.Id) || server) && (!server.Id || knownEntry(server.Id)));
+    // Deleted elsewhere: drop stale data. Id-less entries never count.
+    const isDeleted = (server) => !!server.Id && !knownEntry(server.Id);
+    for (const server of saved.filter(isOwn).concat(deleted.filter(isOwn))) {
+        if (isDeleted(server)) {
+            window.jmpForgetServer(server.Id, known.some(entry => isOwn(entry) && entry.Id !== server.Id));
+        }
+    }
+    const own = saved.filter(server => isOwn(knownEntry(server.Id) || server) && !isDeleted(server));
     for (const entry of known.filter(isOwn)) {
         const server = own.find(server => server.Id === entry.Id);
         // First visit after a switch

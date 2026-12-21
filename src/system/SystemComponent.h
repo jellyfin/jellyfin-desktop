@@ -6,6 +6,8 @@
 #include <QElapsedTimer>
 #include <QNetworkReply>
 #include <QNetworkAccessManager>
+#include <QNetworkCookie>
+#include <QWebEngineCookieStore>
 #include <QJSValue>
 #include "utils/Utils.h"
 #include "Paths.h"
@@ -120,6 +122,11 @@ public:
 
   QSslConfiguration getSSLConfiguration();
 
+protected:
+  // For OriginStorage.qml only: the web channel skips methods that are not public
+  Q_INVOKABLE void watchCookies(QObject* profile);
+  Q_INVOKABLE void deleteCookies(const QString& host);
+
 private Q_SLOTS:
   void updateInfoHandler(QNetworkReply* reply);
 
@@ -140,6 +147,8 @@ private:
   void setReplyTimeout(QNetworkReply* reply, int ms);
 
   QNetworkAccessManager* m_networkManager;
+  QWebEngineCookieStore* m_cookieStore = nullptr;
+  QList<QNetworkCookie> m_cookies;
   PlatformType m_platformType;
   PlatformArch m_platformArch;
   bool m_doLogMessages;

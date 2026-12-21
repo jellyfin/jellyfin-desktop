@@ -14,9 +14,10 @@ const remap = {
 }
 
 class inputPlugin {
-    constructor({ inputManager, playbackManager }) {
-        // For serverSwitch.js, to stop the playback before leaving a server
+    constructor({ inputManager, playbackManager, toast }) {
+        // Used by serverSwitch.js and OriginStorage.qml
         window.jmpPlaybackManager = playbackManager;
+        window.jmpToast = toast;
         this.name = 'Input Plugin';
         this.type = 'input';
         this.id = 'inputPlugin';

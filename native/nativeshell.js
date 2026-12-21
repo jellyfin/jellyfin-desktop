@@ -212,6 +212,8 @@ function getDeviceProfile() {
 }
 
 async function createApi() {
+    // OriginStorage.qml's hidden page has no web channel
+    if (location.pathname === '/jellyfin-desktop-storage') return new Promise(() => {});
     // Can't append script until document exists
     await new Promise(resolve => {
         document.addEventListener('DOMContentLoaded', resolve);
