@@ -24,13 +24,45 @@ Item
   property var queue: []
   property var task: null
   property int lastTaskId: 0
+  // Origins tokens are being moved to. The main view waits with loading them:
+  // a page there would save its server list over the new token.
+  property var movingTo: []
+
+  signal moved()
 
   Component.onCompleted:
   {
     known = list("knownServers");
     components.system.watchCookies(profile);
-    store.knownServersChanged.connect(forgetDeleted);
+    // Older versions kept the tokens of all servers on one origin. They are moved once, when
+    // the first list is known. A new install has no start server, so no old list.
+    var firstList = store.knownServers === "";
+    var legacy = firstList && store.tokenMigration === "" && startOrigin() !== "";
+    // Stopped during the migration last time: not retried
+    if (!firstList && store.tokenMigration === "")
+      store.tokenMigration = "done";
+    var host = function(origin) { return new URL(origin).hostname; };
+    store.knownServersChanged.connect(function() {
+      list("knownServers").forEach(function(entry) {
+        var old = known.find(function(server) { return server.Id === entry.Id; });
+        // Moved after a redirect by the same server: its token goes along. The Id is public,
+        // so an https token stays if an http step could have sent it to another host.
+        if (old && old.Origin !== entry.Origin && (!/^https:/.test(old.Origin) ||
+            /^https:/.test(entry.Address) || host(old.Origin) === host(entry.Origin)))
+          moveTokens(old.Origin, function(ok) { if (ok) forgetMoved(old); }, entry.Id);
+      });
+      forgetDeleted();
+      if (!firstList)
+        return;
+      firstList = false;
+      if (legacy)
+        migrateTokens();
+      else
+        store.tokenMigration = "done";
+    });
     cleanUp();
+    if (legacy)
+      readOldServers();
   }
 
   function list(key)
@@ -41,6 +73,11 @@ Item
   function isAt(url, origin)
   {
     return (url + "/").indexOf(origin + "/") === 0;
+  }
+
+  function isMovingTo(url)
+  {
+    return movingTo.some(function(origin) { return isAt(url, origin); });
   }
 
   function pageLoaded(url)
@@ -54,7 +91,7 @@ Item
     var left = list("knownServers");
     // Added again: keep its new login, the old data may stay
     var pending = list("pendingServerCleanup").filter(function(server) {
-      return !left.some(function(entry) { return entry.Id === server.Id; });
+      return !left.some(function(entry) { return entry.Id === server.Id && entry.Origin === server.Origin; });
     });
     known.forEach(function(server) {
       if (left.some(function(entry) { return entry.Id === server.Id; }))
@@ -63,24 +100,43 @@ Item
       // Once, even if deleted again during cleanup
       if (deletedNow.indexOf(server.Id) < 0)
         deletedNow.push(server.Id);
-
-      // Skip if a remaining server shares the origin
-      if (left.some(function(entry) { return entry.Origin === server.Origin; }))
-        return;
-      // At next start (main.cpp): clearHttpCache() resets the profile network under the open page
-      store.clearWebCachesAtStart = true;
-      // Since Qt 6.8
-      if (profile.listPermissionsForOrigin)
-        profile.listPermissionsForOrigin(server.Origin).forEach(function(permission) { permission.reset(); });
-      // Cookies are per host, not per origin
-      var host = new URL(server.Origin).hostname;
-      if (!left.some(function(entry) { return new URL(entry.Origin).hostname === host; }))
-        components.system.deleteCookies(host);
+      forgetOrigin(server.Origin, left);
     });
     known = left;
     // Kept until cleaned, so at worst it is retried next start
     store.pendingServerCleanup = JSON.stringify(pending);
     cleanUp();
+  }
+
+  // Its token has been moved: clean the old origin like that of a deleted server
+  function forgetMoved(server)
+  {
+    var left = list("knownServers");
+    // Moved back, or the migration may still read it
+    if (left.some(function(entry) { return entry.Id === server.Id && entry.Origin === server.Origin; }) ||
+        store.tokenMigration === "")
+      return;
+    var pending = list("pendingServerCleanup");
+    pending.push({ Id: server.Id, Origin: server.Origin });
+    store.pendingServerCleanup = JSON.stringify(pending);
+    forgetOrigin(server.Origin, left);
+    cleanUp();
+  }
+
+  function forgetOrigin(origin, left)
+  {
+    // Skip if a remaining server shares the origin
+    if (left.some(function(entry) { return entry.Origin === origin; }))
+      return;
+    // At next start (main.cpp): clearHttpCache() resets the profile network under the open page
+    store.clearWebCachesAtStart = true;
+    // Since Qt 6.8
+    if (profile.listPermissionsForOrigin)
+      profile.listPermissionsForOrigin(origin).forEach(function(permission) { permission.reset(); });
+    // Cookies are per host, not per origin
+    var host = new URL(origin).hostname;
+    if (!left.some(function(entry) { return new URL(entry.Origin).hostname === host; }))
+      components.system.deleteCookies(host);
   }
 
   function cleanUp()
@@ -98,7 +154,7 @@ Item
         if (deletedIndex >= 0)
           deletedNow.splice(deletedIndex, 1);
         if (result !== null)
-          removePending(function(entry) { return entry.Id === server.Id; });
+          removePending(function(entry) { return entry.Id === server.Id && entry.Origin === server.Origin; });
         else if (deletedIndex >= 0 && webView)
           // Tell the user on the page where they deleted it
           webView.runJavaScript("if (window.jmpToast) window.jmpToast('Some data of the deleted server will be removed at the next start');");
@@ -112,6 +168,85 @@ Item
     var left = pending.filter(function(server) { return !isDone(server); });
     if (left.length !== pending.length)
       store.pendingServerCleanup = JSON.stringify(left);
+  }
+
+  // Each origin of the first list is read once and its tokens of other servers are moved to
+  // theirs. Whatever fails stays; the user logs in again there. Local storage only.
+  function migrateTokens()
+  {
+    // Any of them may hold tokens: the start server may have changed
+    var sources = [];
+    list("knownServers").forEach(function(entry) {
+      if (sources.indexOf(entry.Origin) < 0)
+        sources.push(entry.Origin);
+    });
+    var left = sources.length;
+    sources.forEach(function(source) {
+      moveTokens(source, function() {
+        if (--left === 0)
+          store.tokenMigration = "done";
+      });
+    });
+    if (left === 0)
+      store.tokenMigration = "done";
+  }
+
+  // Only the token of server id, if given
+  function moveTokens(source, done, id)
+  {
+    // Before the page that checked the server can navigate there
+    var targets = list("knownServers").filter(function(entry) { return entry.Origin !== source && (!id || entry.Id === id); })
+        .map(function(entry) { return entry.Origin; });
+    movingTo = movingTo.concat(targets);
+    var finished = function(ok) {
+      targets.forEach(function(origin) { movingTo.splice(movingTo.indexOf(origin), 1); });
+      done(ok);
+      root.moved();
+    };
+    runAt(source, "jmpReadTokens", [], function(result) {
+      if (result === null)
+      {
+        finished(false);
+        return;
+      }
+      var servers = list("knownServers");
+      var moved = [];
+      var saved = true;
+      JSON.parse(result).forEach(function(server) {
+        // Only to the origin the list has for that server, so a planted record can't pick it
+        var entry = servers.find(function(known) { return known.Id === server.Id; });
+        if (!entry || entry.Origin === source || (id && id !== entry.Id))
+          return;
+        // jmpSaveLogin keeps a token already there: it is newer
+        runAt(entry.Origin, "jmpSaveLogin", [entry, server.AccessToken, server.UserId], function(written) {
+          if (written !== null)
+            moved.push({ Id: server.Id, AccessToken: server.AccessToken });
+          else
+            saved = false;
+        });
+      });
+      // Tasks run in order, so moved is complete by now
+      runAt(source, "jmpDropTokens", [moved], function(dropped) { finished(saved && dropped !== null); });
+    });
+  }
+
+  function startOrigin()
+  {
+    try { return new URL(String(components.settings.value("main", "userWebClient"))).origin; } catch (e) { return ""; }
+  }
+
+  // First start: read the old list from the start server's origin, which works while it is down
+  function readOldServers()
+  {
+    runAt(startOrigin(), "jmpReadOldServers", [], function(result) {
+      var servers = result === null ? [] : JSON.parse(result);
+      // Skip if a page saved the list meanwhile, or a server page is open (it saves its own)
+      if (servers.length === 0 || store.knownServers !== "" ||
+          (webView && /^https?:/.test(String(webView.url))))
+        return;
+      // The first list: starts migrateTokens()
+      store.addAndRemove(result);
+    });
   }
 
   // done gets the result as text, or null if it didn't run

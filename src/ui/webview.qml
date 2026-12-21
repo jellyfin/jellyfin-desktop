@@ -298,8 +298,22 @@ Window
 
     property bool clearHistoryAfterLoad: false
 
+    // Waits while tokens are moved to its origin, see OriginStorage.qml
+    property string heldUrl: ""
+
+    onNavigationRequested: function(request)
+    {
+      var url = String(request.url);
+      if (!request.isMainFrame || !originStorage.isMovingTo(url))
+        return;
+      console.log("Holding " + url + " until its tokens are moved");
+      request.reject();
+      // clearHistoryAfterLoad is kept for the held load
+      heldUrl = url;
+    }
+
     // Read by serverSwitch.js before the web channel is up. No login data.
-    readonly property var serverSettings: ["knownServers", "pendingServerCleanup"]
+    readonly property var serverSettings: ["knownServers", "pendingServerCleanup", "tokenMigration"]
 
     function setUserScript()
     {
@@ -352,7 +366,7 @@ Window
         originStorage.pageLoaded(String(loadingInfo.url));
         Qt.callLater(reapplyTransparentBackground);
       }
-      else if (loadingInfo.status == WebEngineView.LoadFailedStatus)
+      else if (loadingInfo.status == WebEngineView.LoadFailedStatus && String(loadingInfo.url) !== heldUrl)
       {
         clearHistoryAfterLoad = false;
         console.log("WebEngineLoadRequest failure: " + loadingInfo.url + " error code: " + loadingInfo.errorCode);
@@ -488,6 +502,7 @@ Window
     property string knownServers
     property string pendingServerCleanup
     property bool clearWebCachesAtStart
+    property string tokenMigration
 
     Component.onCompleted:
     {
@@ -555,6 +570,15 @@ Window
     profile: web.profile
     webView: web
     store: serverState
+    // Fires after every move, see moveTokens()
+    onMoved:
+    {
+      if (web.heldUrl === "" || isMovingTo(web.heldUrl))
+        return;
+      var url = web.heldUrl;
+      web.heldUrl = "";
+      web.url = url;
+    }
   }
 
   Labs.SystemTrayIcon {

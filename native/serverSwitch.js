@@ -35,6 +35,9 @@
     };
     // Own server: calls from an https page to its typed http address would be blocked
     const withoutToken = (entry) => ({ Id: entry.Id, Name: entry.Name, ManualAddress: isOwn(entry) ? pageAddress(entry) : entry.Address, DateLastAccessed: 0 });
+    // No id until jellyfin-web has reached the server
+    const withId = (servers) => servers.filter(server => server.Id);
+    const listOf = (servers) => withId(servers).map(server => entryOf(server, addressOf(server)));
 
     const readCredentials = () => parse(localStorage.getItem(credentialsKey)) || {};
     const readServers = () => readCredentials().Servers || [];
@@ -77,6 +80,34 @@
         }
     };
 
+    // Token migration: older versions kept all tokens on the first server's origin.
+    // Only OriginStorage.qml runs these, in its hidden page.
+    window.jmpSaveLogin = (entry, token, userId) => {
+        const servers = readServers();
+        const saved = servers.find(server => server.Id === entry.Id);
+        // A saved token is kept: it is newer
+        if (!saved) {
+            servers.push({ ...withoutToken(entry), AccessToken: token, UserId: userId });
+        } else if (!saved.AccessToken) {
+            Object.assign(saved, { AccessToken: token, UserId: userId });
+        }
+        writeServers(servers);
+    };
+    window.jmpReadTokens = () => JSON.stringify(readServers().filter(server => server.AccessToken)
+        .map(server => ({ Id: server.Id, AccessToken: server.AccessToken, UserId: server.UserId })));
+    window.jmpDropTokens = (moved) => {
+        const servers = readServers();
+        for (const server of servers) {
+            if (moved.some(entry => entry.Id === server.Id && entry.AccessToken === server.AccessToken)) {
+                delete server.AccessToken;
+                delete server.UserId;
+            }
+        }
+        writeServers(servers);
+    };
+    // Lets migration build the server list while the start server is down
+    window.jmpReadOldServers = () => JSON.stringify(listOf(readServers()));
+
     // Injected by webview.qml
     const state = window.jmpServerState;
     delete window.jmpServerState;
@@ -87,13 +118,13 @@
     let known = parse(state.knownServers);
     // Deleted servers not cleaned up yet
     const deleted = parse(state.pendingServerCleanup) || [];
+    // Until the migration is done, tokens of other servers stay in this page's list
+    const migrating = !state.tokenMigration;
 
     const saved = readServers();
     const firstStart = !known;
-    // No id until jellyfin-web has reached the server
-    const withId = (servers) => servers.filter(server => server.Id);
     if (firstStart) {
-        known = withId(saved).map(server => entryOf(server, addressOf(server)));
+        known = listOf(saved);
     }
     const knownEntry = (id) => known.find(entry => entry.Id === id);
     // Deleted elsewhere: drop stale data. Id-less entries never count.
@@ -115,8 +146,12 @@
         }
     }
     const others = known.filter(entry => !isOwn(entry));
+    const rest = others.map(entry => {
+        const old = saved.find(server => server.Id === entry.Id);
+        return migrating && old && old.AccessToken ? { ...old, DateLastAccessed: 0 } : withoutToken(entry);
+    });
     // An empty list makes jellyfin-web connect to the page's own server
-    writeServers(own.length ? own.concat(others.map(withoutToken)) : []);
+    writeServers(own.length || rest.some(server => server.AccessToken) ? own.concat(rest) : []);
 
     const settings = async () => {
         await window.initCompleted;
