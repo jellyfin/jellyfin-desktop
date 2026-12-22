@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import Konvergo 1.0
 import QtWebEngine
 import QtWebChannel
@@ -282,14 +283,47 @@ Window
         }
       })
 
-      var nativeshell =
-      {
-        sourceCode: components.system.getNativeShellScript(),
+      setUserScript();
+      serverSettings.forEach(function(key) { serverState[key + "Changed"].connect(setUserScript); });
+
+      // About to load the web client from another server
+      components.system.connectionsReset.connect(function() {
+        // The player has its own connection to the old server
+        components.player.stop();
+
+        // Back must not lead to the old server
+        clearHistoryAfterLoad = true;
+      })
+    }
+
+    property bool clearHistoryAfterLoad: false
+
+    // Waits while tokens are moved to its origin, see OriginStorage.qml
+    property string heldUrl: ""
+
+    onNavigationRequested: function(request)
+    {
+      var url = String(request.url);
+      if (!request.isMainFrame || !originStorage.isMovingTo(url))
+        return;
+      console.log("Holding " + url + " until its tokens are moved");
+      request.reject();
+      // clearHistoryAfterLoad is kept for the held load
+      heldUrl = url;
+    }
+
+    // Read by serverSwitch.js before the web channel is up. No login data.
+    readonly property var serverSettings: ["knownServers", "pendingServerCleanup", "tokenMigration"]
+
+    function setUserScript()
+    {
+      var state = {};
+      serverSettings.forEach(function(key) { state[key] = serverState[key]; });
+      web.profile.userScripts.collection = [{
+        sourceCode: "window.jmpServerState = " + JSON.stringify(state) + ";\n" + components.system.getNativeShellScript(),
         injectionPoint: WebEngineScript.DocumentCreation,
         worldId: WebEngineScript.MainWorld
-      }
-
-      web.profile.userScripts.collection = [ nativeshell ];
+      }];
     }
 
     // The cross-origin navigation from the bundled find-webclient page to the server web
@@ -324,10 +358,17 @@ Window
       else if (loadingInfo.status == WebEngineView.LoadSucceededStatus)
       {
         console.log("WebEngineLoadRequest success: " + loadingInfo.url);
+        if (clearHistoryAfterLoad)
+        {
+          clearHistoryAfterLoad = false;
+          web.history.clear();
+        }
+        originStorage.pageLoaded(String(loadingInfo.url));
         Qt.callLater(reapplyTransparentBackground);
       }
-      else if (loadingInfo.status == WebEngineView.LoadFailedStatus)
+      else if (loadingInfo.status == WebEngineView.LoadFailedStatus && String(loadingInfo.url) !== heldUrl)
       {
+        clearHistoryAfterLoad = false;
         console.log("WebEngineLoadRequest failure: " + loadingInfo.url + " error code: " + loadingInfo.errorCode);
         errorLabel.visible = true
         errorLabel.text = "Error loading client, this is bad and should not happen<br>" +
@@ -452,6 +493,93 @@ Window
   }
 
   property QtObject webChannel: web.webChannel
+
+  // Pages can't write these: they are not in the settings of the web channel
+  Settings
+  {
+    id: serverState
+    location: serverStateFile
+    property string knownServers
+    property string pendingServerCleanup
+    property bool clearWebCachesAtStart
+    property string tokenMigration
+
+    Component.onCompleted:
+    {
+      components.system.serversReported.connect(addAndRemove);
+      // Pages load from where the check led, maybe https after a redirect. Like userWebClient,
+      // the address stays; the origin follows the redirect if the same server answers there.
+      components.system.serverConnectivityResult.connect(function(url, success, result, id) {
+        var list = servers();
+        var entry = list.find(function(server) { return server.Id === id && server.Address === addressOf(url); });
+        // Only on a change: an empty list would be saved as "[]", all servers deleted
+        if (!success || !entry || entry.Origin === originOf(result))
+          return;
+        entry.Origin = originOf(result);
+        knownServers = JSON.stringify(list);
+      });
+    }
+
+    function servers()
+    {
+      return JSON.parse(knownServers || "[]");
+    }
+
+    function originOf(address)
+    {
+      try
+      {
+        var origin = new URL(address).origin;
+      }
+      catch (e)
+      {
+        return "";
+      }
+      return /^https?:\/\//.test(origin) ? origin : "";
+    }
+
+    // Parsed, without the trailing slash
+    function addressOf(text)
+    {
+      return originOf(text) ? new URL(text).href.replace(/\/+$/, "") : "";
+    }
+
+    // A page's list: new servers are added and missing ones removed, known entries never change
+    function addAndRemove(text)
+    {
+      var reported = JSON.parse(text);
+      if (!Array.isArray(reported))
+        return;
+      var list = [];
+      reported.forEach(function(server) {
+        var id = String(server.Id);
+        var address = addressOf(server.Address);
+        var entry = servers().find(function(old) { return old.Id === id; }) ||
+            { Id: id, Name: String(server.Name || ""), Address: address, Origin: originOf(address) };
+        // Jellyfin server ids are 32 hex digits
+        if (/^[0-9a-f]{32}$/.test(id) && entry.Origin && !list.some(function(other) { return other.Id === id; }))
+          list.push(entry);
+      });
+      knownServers = JSON.stringify(list);
+    }
+  }
+
+  OriginStorage
+  {
+    id: originStorage
+    profile: web.profile
+    webView: web
+    store: serverState
+    // Fires after every move, see moveTokens()
+    onMoved:
+    {
+      if (web.heldUrl === "" || isMovingTo(web.heldUrl))
+        return;
+      var url = web.heldUrl;
+      web.heldUrl = "";
+      web.url = url;
+    }
+  }
 
   Labs.SystemTrayIcon {
     visible: showSystemTrayIcon

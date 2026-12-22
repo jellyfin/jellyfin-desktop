@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QJsonDocument>
+#include <QQuickWebEngineProfile>
 #include <QNetworkRequest>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -338,6 +339,50 @@ void SystemComponent::resolveUrl(const QString& url, std::function<void(const QS
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
+void SystemComponent::resetConnections()
+{
+  qInfo() << "Server switch: closing the idle connections of the app";
+
+  // Idle connections keep the old server and TLS setup; the page reload handles the web view
+  m_networkManager->clearConnectionCache();
+
+  emit connectionsReset();
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+void SystemComponent::watchCookies(QObject* profile)
+{
+  // The cookie store can't list cookies, so track them. Only the first call counts.
+  auto* webProfile = qobject_cast<QQuickWebEngineProfile*>(profile);
+  if (m_cookieStore || !webProfile)
+    return;
+  m_cookieStore = webProfile->cookieStore();
+  auto forget = [this](const QNetworkCookie& cookie) {
+    m_cookies.removeIf([&cookie](const QNetworkCookie& other) { return other.hasSameIdentifier(cookie); });
+  };
+  connect(m_cookieStore, &QWebEngineCookieStore::cookieAdded, this, [this, forget](const QNetworkCookie& cookie) {
+    forget(cookie);
+    m_cookies.append(cookie);
+  });
+  connect(m_cookieStore, &QWebEngineCookieStore::cookieRemoved, this, forget);
+  m_cookieStore->loadAllCookies();
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+void SystemComponent::deleteCookies(const QString& host)
+{
+  if (!m_cookieStore)
+    return;
+  const QList<QNetworkCookie> cookies = m_cookies;
+  for (const QNetworkCookie& cookie : cookies)
+  {
+    // Host-only: cookies of a parent domain may be used by other servers
+    if (cookie.domain() == host)
+      m_cookieStore->deleteCookie(cookie);
+  }
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
 void SystemComponent::checkServerConnectivity(QString url)
 {
   // A different URL starts a new attempt sequence with a fresh deadline.
@@ -412,6 +457,7 @@ void SystemComponent::checkServerConnectivity(QString url)
 
       bool success = false;
       QString error;
+      QString id;
       if (timedOut) {
         error = QStringLiteral("Connection timed out");
         qWarning() << "checkServerConnectivity: timed out";
@@ -420,6 +466,7 @@ void SystemComponent::checkServerConnectivity(QString url)
         QJsonDocument doc = QJsonDocument::fromJson(data);
         if (doc.isObject() && doc.object().contains("Id") && !doc.object()["Id"].toString().isEmpty()) {
           success = true;
+          id = doc.object()["Id"].toString();
         } else {
           error = QStringLiteral("Received an invalid response from the server");
           qWarning() << "checkServerConnectivity: invalid response";
@@ -433,7 +480,7 @@ void SystemComponent::checkServerConnectivity(QString url)
         m_connectivityRetryTimer->stop();
         m_pendingConnectivityUrl.clear();
         m_connectivityDeadline.invalidate();
-        emit serverConnectivityResult(url, true, fullResolvedUrl);
+        emit serverConnectivityResult(url, true, fullResolvedUrl, id);
       } else {
         handleConnectivityFailure(url, error);
       }
@@ -464,7 +511,7 @@ void SystemComponent::handleConnectivityFailure(const QString& url, const QStrin
   m_connectivityRetryTimer->stop();
   m_pendingConnectivityUrl.clear();
   m_connectivityDeadline.invalidate();
-  emit serverConnectivityResult(url, false, error);
+  emit serverConnectivityResult(url, false, error, QString());
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -666,7 +713,8 @@ QString SystemComponent::getNativeShellScript()
     ":/web-client/extension/inputPlugin.js",
     ":/web-client/extension/updatePlugin.js",
     ":/web-client/extension/connectivityHelper.js",
-    ":/web-client/extension/nativeshell.js"
+    ":/web-client/extension/nativeshell.js",
+    ":/web-client/extension/serverSwitch.js"
   };
 
   cachedScript = jmpInfoDeclaration;

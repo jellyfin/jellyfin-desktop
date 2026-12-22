@@ -16,6 +16,10 @@ AlbumArtProvider::AlbumArtProvider(QObject* parent)
   , m_networkManager(new QNetworkAccessManager(this))
   , m_pendingReply(nullptr)
 {
+  // Don't reuse connections to the old server after a switch
+  connect(&SystemComponent::Get(), &SystemComponent::connectionsReset,
+          m_networkManager, &QNetworkAccessManager::clearConnectionCache);
+
   // Set up disk cache for album art
   qint64 cacheSize = SettingsComponent::Get().value("albumart", "cacheSize").toLongLong();
   if (cacheSize <= 0)

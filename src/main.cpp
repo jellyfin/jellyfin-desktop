@@ -12,6 +12,7 @@
 #include <QCommandLineOption>
 #include <QDebug>
 #include <QSettings>
+#include <QDir>
 
 #include "shared/Names.h"
 #include "system/SystemComponent.h"
@@ -543,6 +544,21 @@ int main(int argc, char *argv[])
 
     SettingsComponent::Get().setCommandLineValues(parser.optionNames());
 
+    // A server was deleted last run. Qt can't clear the HTTP cache or service workers per
+    // origin, and clearHttpCache() resets the profile network, so drop them all before loading.
+    const Profile& profile = ProfileManager::activeProfile();
+    QSettings serverState(profile.dataDir("serverState.ini"), QSettings::IniFormat);
+    if (serverState.value("clearWebCachesAtStart").toBool())
+    {
+      // A missing folder counts as removed
+      bool removed = QDir(profile.cacheDir("QtWebEngine") + "/Cache").removeRecursively();
+      removed = QDir(profile.dataDir("QtWebEngine") + "/Service Worker").removeRecursively() && removed;
+      if (removed)
+        serverState.setValue("clearWebCachesAtStart", false);
+      else
+        qWarning() << "Could not remove all of the HTTP cache and service workers of the web view, trying again at the next start";
+    }
+
     // Set user agent now that SystemComponent is available
     QWebEngineProfile::defaultProfile()->setHttpUserAgent(SystemComponent::Get().getUserAgent());
 
@@ -550,6 +566,8 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine *engine = Globals::Engine();
 
     Globals::SetContextProperty("components", &ComponentManager::Get().getQmlPropertyMap());
+    // State that only the app writes, like the server list (webview.qml)
+    Globals::SetContextProperty("serverStateFile", QUrl::fromLocalFile(serverState.fileName()));
 
     // the only way to detect if QML parsing fails is to hook to this signal and then see
     // if we get a valid object passed to it. Any error messages will be reported on stderr
