@@ -26,7 +26,7 @@ codesign --force --deep -s - "${APP_BUNDLE}"
 echo "Creating DMG..."
 VERSION="$(cat "${PROJECT_ROOT}/VERSION")"
 ARCH="$(uname -m)"
-DMG_NAME="JellyfinDesktop-${VERSION}-${ARCH}.dmg"
+DMG_NAME="jellyfin-desktop-${ARCH}.dmg"
 rm -f "${DMG_NAME}"
 create-dmg \
     --volname "Jellyfin Desktop v${VERSION}" \

@@ -206,12 +206,22 @@
                 this.events.trigger(this, 'pause');
             };
 
-            this.onWaiting = () => {
+            this.onWaiting = (percent) => {
+                console.log(`[MPV Signal] buffering: ${percent}`);
+
                 if (!this._waiting) {
                     this._waiting = true;
                     this.events.trigger(this, 'waiting');
                 }
             };
+
+            this.onCanceledLog = () => console.log('[MPV Signal] canceled');
+            this.onStoppedLog = () => console.log('[MPV Signal] stopped');
+            this.onStateChangedLog = (newState, oldState) => console.log(`[MPV Signal] stateChanged: ${oldState} -> ${newState}`);
+            this.onVideoPlaybackActiveLog = (active) => console.log(`[MPV Signal] videoPlaybackActive: ${active}`);
+            this.onWindowVisibleLog = (visible) => console.log(`[MPV Signal] windowVisible: ${visible}`);
+            this.onVideoRectangleChangedLog = () => console.log('[MPV Signal] onVideoRecangleChanged');
+            this.onMetaDataLog = (meta) => console.log(`[MPV Signal] onMetaData: ${JSON.stringify(meta)}`);
 
             /**
              * @private
@@ -522,6 +532,13 @@
             player.error.disconnect(this.onError);
             player.paused.disconnect(this.onPause);
             player.buffering.disconnect(this.onWaiting);
+            player.canceled.disconnect(this.onCanceledLog);
+            player.stopped.disconnect(this.onStoppedLog);
+            player.stateChanged.disconnect(this.onStateChangedLog);
+            player.videoPlaybackActive.disconnect(this.onVideoPlaybackActiveLog);
+            player.windowVisible.disconnect(this.onWindowVisibleLog);
+            player.onVideoRecangleChanged.disconnect(this.onVideoRectangleChangedLog);
+            player.onMetaData.disconnect(this.onMetaDataLog);
             player.bufferedRangesUpdated.disconnect(this.onBufferedRangesUpdated);
         }
 
@@ -574,16 +591,13 @@
                     player.bufferedRangesUpdated.connect(this.onBufferedRangesUpdated);
 
                     // Log all other signals
-                    player.buffering.connect((percent) => {
-                        console.log(`[MPV Signal] buffering: ${percent}`);
-                    });
-                    player.canceled.connect(() => console.log('[MPV Signal] canceled'));
-                    player.stopped.connect(() => console.log('[MPV Signal] stopped'));
-                    player.stateChanged.connect((newState, oldState) => console.log(`[MPV Signal] stateChanged: ${oldState} -> ${newState}`));
-                    player.videoPlaybackActive.connect((active) => console.log(`[MPV Signal] videoPlaybackActive: ${active}`));
-                    player.windowVisible.connect((visible) => console.log(`[MPV Signal] windowVisible: ${visible}`));
-                    player.onVideoRecangleChanged.connect(() => console.log('[MPV Signal] onVideoRecangleChanged'));
-                    player.onMetaData.connect((meta) => console.log(`[MPV Signal] onMetaData: ${JSON.stringify(meta)}`));
+                    player.canceled.connect(this.onCanceledLog);
+                    player.stopped.connect(this.onStoppedLog);
+                    player.stateChanged.connect(this.onStateChangedLog);
+                    player.videoPlaybackActive.connect(this.onVideoPlaybackActiveLog);
+                    player.windowVisible.connect(this.onWindowVisibleLog);
+                    player.onVideoRecangleChanged.connect(this.onVideoRectangleChangedLog);
+                    player.onMetaData.connect(this.onMetaDataLog);
                 }
 
                 if (options.fullscreen) {

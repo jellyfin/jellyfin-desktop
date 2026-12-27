@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - artifact: windows-x64
+          - artifact: jellyfin-desktop-windows-x64
             qt_arch: win64_msvc2022_64
             mpv_arch: x86_64-v3
             mpv_arch_fallback: x86_64
@@ -102,12 +102,12 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.artifact }}-installer
-        path: ${{ github.workspace }}/build/JellyfinDesktop-*.exe
+        path: ${{ github.workspace }}/build/jellyfin-desktop-windows-*.exe
     - name: Archive portable ZIP
       uses: actions/upload-artifact@v7
       with:
-        name: ${{ matrix.artifact }}-portable
-        path: ${{ github.workspace }}/build/JellyfinDesktop-*.zip
+        path: ${{ github.workspace }}/build/jellyfin-desktop-windows-*-portable.zip
+        archive: false
 
   build-arm64:
     name: Build native Windows ARM64

@@ -38,8 +38,11 @@
 #include "SignalManager.h"
 #endif
 
-#if defined(Q_OS_WIN) && defined(_M_X64)
+#ifdef Q_OS_WIN
 #include <windows.h>
+#endif
+
+#if defined(Q_OS_WIN) && defined(_M_X64)
 #include <cstdio>
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -432,6 +435,45 @@ int main(int argc, char *argv[])
     if (parser.isSet("ignore-certificate-errors"))
       chromiumFlags << "--ignore-certificate-errors";
 
+#ifdef Q_OS_WIN
+    // On Windows QtWebEngine can report no pointer device at all to the page
+    // ("(pointer: fine)" and "(any-pointer: fine)" are both false with a mouse attached).
+    // jellyfin-web then hides the scroll buttons of horizontal rows and disables mouse
+    // dragging. Tell Blink what Windows itself reports. Values are Blink's PointerType
+    // bits: 2 = coarse (touch), 4 = fine (mouse).
+    const bool hasMouse = GetSystemMetrics(SM_MOUSEPRESENT) != 0;
+    const bool hasTouch = GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0;
+    const int available = (hasMouse ? 4 : 0) | (hasTouch ? 2 : 0);
+    if (available != 0)
+    {
+      const int primary = hasMouse ? 4 : 2;
+      chromiumFlags << QString("--blink-settings=primaryPointerType=%1,availablePointerTypes=%2")
+                         .arg(primary).arg(available);
+    }
+#endif
+
+    // GPU use of the web interface. Settings that were never saved read as JSON null,
+    // so they get their default here.
+    auto readBoolSetting = [](const char* key, bool defaultValue)
+    {
+      QVariant value = SettingsComponent::readPreinitValue(SETTINGS_SECTION_MAIN, key);
+      return value.typeId() == QMetaType::Bool ? value.toBool() : defaultValue;
+    };
+
+    bool webGpu = readBoolSetting("webGpuAcceleration", true) && !parser.isSet("disable-gpu");
+    if (!webGpu)
+      chromiumFlags << "--disable-gpu";
+
+    QVariant gpuRasterizationValue = SettingsComponent::readPreinitValue(SETTINGS_SECTION_MAIN, "webGpuRasterization");
+    QString gpuRasterization = gpuRasterizationValue.typeId() == QMetaType::QString ? gpuRasterizationValue.toString() : "default";
+    if (webGpu && gpuRasterization == "enabled")
+      chromiumFlags << "--enable-gpu-rasterization";
+    else if (webGpu && gpuRasterization == "disabled")
+      chromiumFlags << "--disable-gpu-rasterization";
+
+    if (webGpu && !readBoolSetting("webGpuCompositing", true))
+      chromiumFlags << "--disable-gpu-compositing";
+
     if (!chromiumFlags.isEmpty())
     {
       // Keep whatever the user already put in QTWEBENGINE_CHROMIUM_FLAGS instead of
@@ -543,14 +585,17 @@ int main(int argc, char *argv[])
           if (event->type() == QEvent::Show) {
             Qt::WindowFlags flags = win->flags();
 
-            // Only fix legacy QT (< 6.11.1) WebEngineView dropdowns (Tool + FramelessWindowHint + WindowStaysOnTopHint)
-            // Don't touch other windows (e.g., MPV-related)
+            // WebEngine <select> popups: frameless, always-on-top, WindowDoesNotAcceptFocus,
+            // type varies by QT version, match all known variants
             const auto windowType = flags & Qt::WindowType_Mask;
-            bool isLegacyWebEnginePopup = windowType == Qt::Tool &&
-                                          (flags & Qt::FramelessWindowHint) &&
-                                          (flags & Qt::WindowStaysOnTopHint);
+            bool isWebEnginePopup = (windowType == Qt::Tool ||
+                                     windowType == Qt::Popup ||
+                                     windowType == Qt::ToolTip) &&
+                                    (flags & Qt::FramelessWindowHint) &&
+                                    (flags & Qt::WindowStaysOnTopHint) &&
+                                    (flags & Qt::WindowDoesNotAcceptFocus);
 
-            if (!isLegacyWebEnginePopup) {
+            if (!isWebEnginePopup) {
               return QObject::eventFilter(obj, event);
             }
 
@@ -562,9 +607,9 @@ int main(int argc, char *argv[])
               win->setModality(Qt::NonModal);
             }
 
-            // WebEngineView creates popups with Qt::Tool | WindowDoesNotAcceptFocus
-            // which prevents interaction. Change to Qt::Popup to accept focus.
-            flags &= ~Qt::Tool;
+            // Make it a focusable Qt::Popup (xdg_popup on Wayland). Clear the whole
+            // type mask: "&= ~Qt::Tool" would leave Qt::ToolTip unchanged.
+            flags &= ~Qt::WindowType_Mask;
             flags |= Qt::Popup;
             flags &= ~Qt::WindowDoesNotAcceptFocus;
             win->setFlags(flags);

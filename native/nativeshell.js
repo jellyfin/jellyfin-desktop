@@ -64,19 +64,7 @@ window.NativeShell = {
 function getDeviceProfile() {
     const CodecProfiles = [];
 
-    if (jmpInfo.settings.video.force_transcode_dovi) {
-        CodecProfiles.push({
-            'Type': 'Video',
-            'Conditions': [
-                {
-                    'Condition': 'NotEquals',
-                    'Property': 'VideoRangeType',
-                    'Value': 'DOVI'
-                }
-            ]
-        });
-    }
-
+    // The server lets the first matching profile set the transcode range type, so the wider DOVI exclusion must not precede SDR-only.
     if (jmpInfo.settings.video.force_transcode_hdr) {
         CodecProfiles.push({
             'Type': 'Video',
@@ -85,6 +73,17 @@ function getDeviceProfile() {
                     'Condition': 'Equals',
                     'Property': 'VideoRangeType',
                     'Value': 'SDR'
+                }
+            ]
+        });
+    } else if (jmpInfo.settings.video.force_transcode_dovi) {
+        CodecProfiles.push({
+            'Type': 'Video',
+            'Conditions': [
+                {
+                    'Condition': 'NotEquals',
+                    'Property': 'VideoRangeType',
+                    'Value': 'DOVI'
                 }
             ]
         });

@@ -74,6 +74,12 @@ foreach(COMP ${components})
 	list(APPEND QT6_CFLAGS ${${mod}_EXECUTABLE_COMPILE_FLAGS})
 endforeach(COMP ${components})
 
+# QWindowsWindow's setHasBorderInFullScreen workaround needs Qt's private
+# platform window interface (see issue #1370).
+if(WIN32)
+  find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+endif()
+
 if(QT6_CFLAGS)
 	list(REMOVE_DUPLICATES QT6_CFLAGS)
   if(WIN32)
