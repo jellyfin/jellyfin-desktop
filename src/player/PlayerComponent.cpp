@@ -161,6 +161,8 @@ void PlayerComponent::initializeMpv()
 #else
     // We need to not use Shinchiro's personal CA file...
     m_mpv->setProperty( "tls-ca-file", "");
+    // Do not depend on the default of mpv, it changed in 0.42
+    m_mpv->setProperty( "tls-verify", "yes");
 #endif
   }
 
