@@ -479,6 +479,14 @@
                 src: this._currentSrc
             };
 
+            // When playback ends without tearing down the dialog (e.g. autoplay
+            // disabled with a next episode queued), restore the backdrop
+            const dlg = this._videoDialog;
+            const backdropUrl = this._currentPlayOptions?.backdropUrl;
+            if (dlg && backdropUrl) {
+                dlg.style.backgroundImage = `url('${backdropUrl}')`;
+            }
+
             this.events.trigger(this, 'stopped', [stopInfo]);
 
             this._currentTime = null;
