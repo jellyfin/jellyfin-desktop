@@ -227,7 +227,7 @@ class inputPlugin {
                     });
 
                     window.Events.on(player, 'playing', () => {
-                        api.player.notifyPlaybackState('Playing');
+                        api.player.notifyPlaybackState('Playing', playbackManager.isPlayingVideo(player));
 
                         updateQueueState();
 
@@ -263,7 +263,7 @@ class inputPlugin {
                     });
 
                     window.Events.on(player, 'pause', () => {
-                        api.player.notifyPlaybackState('Paused');
+                        api.player.notifyPlaybackState('Paused', false);
                         api.player.notifyRateChange(0.0);
 
                         if (this.durationCheckInterval) {

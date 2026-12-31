@@ -68,7 +68,7 @@ void PowerComponent::componentPostInitialize()
   InputComponent::Get().registerHostCommand("suspend", this, "Suspend");
 
   connect(&PlayerComponent::Get(), &PlayerComponent::playbackStateChanged,
-          this, [this](const QString& state) { setScreensaverEnabled(state != "Playing"); });
+          this, [this](const QString& state, bool isVideo) { setScreensaverEnabled(state != "Playing" || !isVideo); });
   connect(&PlayerComponent::Get(), &PlayerComponent::playbackStopped,
           this, [this](bool) { setScreensaverEnabled(true); });
 }
