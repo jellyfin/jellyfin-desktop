@@ -81,13 +81,6 @@
         ]
       },
       {
-        "value": "useOpenGL",
-        "display_name": "Use OpenGL",
-        "help": "Controls display method.",
-        "default": false,
-        "platforms": [ "windows" ]
-      },
-      {
         "value": "showPowerOptions",
         "default": true,
         "hidden": true

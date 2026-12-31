@@ -18,7 +18,7 @@ fi
 
 echo "Installing build tooling (devscripts, equivs, ninja-build)..."
 sudo apt-get update
-sudo apt-get install --yes devscripts equivs ninja-build
+sudo apt-get install --yes devscripts equivs ninja-build extra-cmake-modules
 
 echo "Installing build dependencies from debian/control..."
 sudo mk-build-deps -i -r -t "apt-get --yes" "${PROJECT_ROOT}/debian/control"
