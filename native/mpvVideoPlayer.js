@@ -171,6 +171,7 @@
                     const dlg = this._videoDialog;
                     if (dlg) {
                         dlg.style.backgroundImage = '';
+                        dlg.style.backgroundColor = '';
                     }
 
                     // Navigate to OSD view to show playback screen
@@ -559,6 +560,7 @@
                 dlg.style.right = 0;
                 dlg.style.display = 'flex';
                 dlg.style.alignItems = 'center';
+                dlg.style.backgroundColor = '#000';
 
                 if (options.fullscreen) {
                     dlg.style.zIndex = 1000;
