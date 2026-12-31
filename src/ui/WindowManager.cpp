@@ -164,7 +164,7 @@ void WindowManager::initializeWindow(QQuickWindow* window)
   m_webView = m_window->findChild<QQuickItem*>("web");
   if (m_webView)
   {
-    connect(m_webView, SIGNAL(zoomFactorChanged()), this, SLOT(onZoomFactorChanged()));
+    connect(m_webView, SIGNAL(zoomFactorChanged(qreal)), this, SLOT(onZoomFactorChanged()));
     enforceZoom();
   }
 
